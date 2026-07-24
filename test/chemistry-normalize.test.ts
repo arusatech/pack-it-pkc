@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  extractPrimaryChemistrySpan,
   isMostlyProse,
   isRealChemistryFormula,
   looksLikeChemistry,
@@ -9,6 +10,7 @@ import {
   plainChemistryToMhchem,
   stripSpuriousChemistryWraps,
 } from "../src/pdf/chemistry-normalize.js";
+import { processTaggedFormulaText } from "../src/pdf/pdf-block-region-processor.js";
 import { prepareContentForAutoRender } from "../src/pdf/katex-service.js";
 
 describe("formula region prose vs chemistry", () => {
@@ -31,8 +33,44 @@ describe("formula region prose vs chemistry", () => {
   it("still wraps a real redox equation in \\ce{…}", () => {
     const rxn = "Zn(s) + Cu2+(aq) -> Zn2+(aq) + Cu(s)";
     expect(plainChemistryToMhchem(rxn)).toBe(
-      "\\ce{Zn(s) + Cu^{2+}(aq) -> Zn^{2+}(aq) + Cu(s)}",
+      "\\ce{Zn(s) + Cu^2+(aq) -> Zn^2+(aq) + Cu(s)}",
     );
+  });
+
+  it("force wrap extracts reaction when OCR mixed in a label", () => {
+    const mixed = "Redox cell: Zn(s) + Cu2+(aq) -> Zn2+(aq) + Cu(s)";
+    expect(plainChemistryToMhchem(mixed, { force: true })).toBe(
+      "\\ce{Zn(s) + Cu^2+(aq) -> Zn^2+(aq) + Cu(s)}",
+    );
+  });
+
+  it("force wrap always starts with \\ce{ for unicode subscripts", () => {
+    expect(plainChemistryToMhchem("H₂O", { force: true })).toBe("\\ce{H2O}");
+    expect(plainChemistryToMhchem("Cu²⁺(aq)", { force: true })).toBe("\\ce{Cu^2+(aq)}");
+  });
+
+  it("extractPrimaryChemistrySpan finds reaction inside prose", () => {
+    const span = extractPrimaryChemistrySpan(
+      "The half cell Zn(s) + Cu2+(aq) -> Zn2+(aq) + Cu(s) occurs.",
+    );
+    expect(span).toMatch(/Zn\(s\).*Cu\(s\)/);
+  });
+
+  it("formula tag routes clear math (trig / integral) to latex", () => {
+    const trig = processTaggedFormulaText("sin(x) + cos(x) = 1");
+    expect(trig.contentFormat).toBe("latex");
+    expect(trig.content).toMatch(/\\sin/);
+    expect(trig.content).toMatch(/\\cos/);
+
+    const integral = processTaggedFormulaText("∫_0^1 x^2 dx");
+    expect(integral.contentFormat).toBe("latex");
+    expect(integral.content).toMatch(/\\int/);
+  });
+
+  it("formula tag forces \\ce{ for chemistry OCR", () => {
+    const out = processTaggedFormulaText("Zn(s) + Cu2+(aq) -> Zn2+(aq) + Cu(s)");
+    expect(out.contentFormat).toBe("mhchem");
+    expect(out.content).toBe("\\ce{Zn(s) + Cu^2+(aq) -> Zn^2+(aq) + Cu(s)}");
   });
 
   it("strips mistaken whole-paragraph \\ce wraps then promotes ions", () => {

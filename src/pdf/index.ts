@@ -19,6 +19,7 @@ export { extractFormSegmentsFromWords } from "./extract-form-segments.js";
 export { pageToWords } from "./mupdf-words.js";
 export {
   processBlockRegionFromPdf,
+  processTaggedFormulaText,
   extractTextInBboxFromPdf,
   extractImageRegionTextFromPdf,
   extractSearchTokensFromText,
@@ -26,7 +27,11 @@ export {
 export { asQaBlock, isQaSegment, qaPartsToContent } from "./pdf-qa.js";
 export type { PdfQaBlock, PdfQaPart } from "./pdf-block-types.js";
 export { renderPdfPageDataUrl, type PageRenderInfo } from "./pdf-page-renderer.js";
-export { plainChemistryToMhchem, looksLikeChemistry } from "./chemistry-normalize.js";
+export {
+  plainChemistryToMhchem,
+  looksLikeChemistry,
+  extractPrimaryChemistrySpan,
+} from "./chemistry-normalize.js";
 export { plainMathToLatex, looksLikeMath } from "./math-normalize.js";
 export {
   mountFormulaPreview,

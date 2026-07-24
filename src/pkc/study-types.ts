@@ -30,6 +30,8 @@ export interface StudyBlock {
   question?: string;
   answer?: string;
   dataUrl?: string;
+  /** PDF text-layer / OCR for image regions (also merged into `content` for RAG). */
+  ocrText?: string;
 }
 
 export interface RagChunk {

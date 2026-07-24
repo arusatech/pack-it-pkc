@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
   dedupeAdjacentChemistryBlocks,
+  dedupeRepeatedChemistryBlocks,
   polishStudyChatReply,
 } from "../src/pkc/study-chat/polish.js";
 
 const EQ = "Zn(s) + Cu^{2+}(aq) -> Zn^{2+}(aq) + Cu(s)";
+const EQ_MHCHEM = "Zn(s) + Cu^2+(aq) -> Zn^2+(aq) + Cu(s)";
 
 describe("dedupeAdjacentChemistryBlocks", () => {
   it("collapses bare \\ce{…}\\ce{…}", () => {
@@ -23,6 +25,17 @@ describe("dedupeAdjacentChemistryBlocks", () => {
   });
 });
 
+describe("dedupeRepeatedChemistryBlocks", () => {
+  it("drops a second copy separated by prose", () => {
+    const input =
+      `This cell converts the chemical $\\ce{${EQ}}$ electrical energy $\\ce{${EQ}}$`;
+    const out = dedupeRepeatedChemistryBlocks(input);
+    expect((out.match(/\\ce\{/g) ?? []).length).toBe(1);
+    expect(out).toMatch(/chemical/);
+    expect(out).toMatch(/electrical energy/);
+  });
+});
+
 describe("polishStudyChatReply", () => {
   it("dedupes duplicated Daniell reaction in a chat reply", () => {
     const input =
@@ -30,6 +43,13 @@ describe("polishStudyChatReply", () => {
     const out = polishStudyChatReply(input);
     const count = (out.match(/\\ce\{/g) ?? []).length;
     expect(count).toBe(1);
-    expect(out).toContain(EQ);
+  });
+
+  it("dedupes formula repeated around 'electrical energy'", () => {
+    const input =
+      `We had studied the construction This cell converts the chemical $\\ce{${EQ_MHCHEM}}$ electrical energy $\\ce{${EQ_MHCHEM}}$`;
+    const out = polishStudyChatReply(input);
+    expect((out.match(/\\ce\{/g) ?? []).length).toBe(1);
+    expect(out.toLowerCase()).toContain("electrical energy");
   });
 });

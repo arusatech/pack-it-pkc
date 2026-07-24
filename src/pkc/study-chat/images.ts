@@ -1,5 +1,8 @@
 /**
- * Attach diagram images from Study PKC blocks to chat replies (annadata pkcChatImages pattern).
+ * Attach diagram images from Study PKC blocks to chat replies.
+ *
+ * Prefer figures whose **OCR/caption was retrieved via BGE/USearch** (image-kind
+ * chunks), then flash card imageIds, then same-page / blockId fallbacks.
  */
 
 import type { PkcStudyDocument, StudyBlock } from "../study-types.js";
@@ -20,7 +23,7 @@ function imageBlocks(doc: PkcStudyDocument): StudyBlock[] {
 function chunkMeta(
   doc: PkcStudyDocument,
   chunkId: string,
-): { page?: number; blockId?: string } {
+): { page?: number; blockId?: string; kind?: string } {
   if (chunkId.startsWith("flash:")) {
     const id = chunkId.slice("flash:".length);
     const fc = doc.flashCards?.find((c) => c.id === id);
@@ -32,12 +35,11 @@ function chunkMeta(
     return { page: m?.page, blockId: m?.blockId };
   }
   const chunk = doc.chunks?.find((c) => c.chunkId === chunkId);
-  return { page: chunk?.page, blockId: chunk?.blockId };
+  return { page: chunk?.page, blockId: chunk?.blockId, kind: chunk?.kind };
 }
 
 /**
- * Resolve up to `maxImages` data-URL figures related to retrieved chunks:
- * same-page image blocks, flash solution imageIds, and direct block matches.
+ * Resolve up to `maxImages` data-URL figures related to retrieved chunks.
  */
 export function resolveStudyChatImages(
   doc: PkcStudyDocument,
@@ -61,18 +63,34 @@ export function resolveStudyChatImages(
   const tryAdd = (block: StudyBlock | undefined, caption?: string) => {
     if (!block?.dataUrl || seen.has(block.dataUrl) || out.length >= maxImages) return;
     seen.add(block.dataUrl);
+    const label =
+      caption ||
+      block.title ||
+      block.ocrText?.trim().slice(0, 80) ||
+      block.content?.trim().slice(0, 80) ||
+      "Figure";
     out.push({
       src: block.dataUrl,
-      caption: caption || block.title || "Figure",
+      caption: label,
       blockId: block.id,
     });
   };
 
+  // Pass 1: vector/BM25 hit is an image chunk (OCR/caption matched the query).
+  for (const ranked of rankedChunks) {
+    if (out.length >= maxImages) break;
+    const meta = chunkMeta(doc, ranked.chunkId);
+    if (meta.kind === "image" && meta.blockId) {
+      const img = byId.get(meta.blockId);
+      tryAdd(img, img?.title || ranked.text.slice(0, 80));
+    }
+  }
+
+  // Pass 2: flash cards with explicit image ids + same-page / blockId fallbacks.
   for (const ranked of rankedChunks) {
     if (out.length >= maxImages) break;
     const meta = chunkMeta(doc, ranked.chunkId);
 
-    // Flash card explicit image ids
     if (ranked.chunkId.startsWith("flash:")) {
       const id = ranked.chunkId.slice("flash:".length);
       const fc = doc.flashCards?.find((c) => c.id === id);
@@ -81,16 +99,14 @@ export function resolveStudyChatImages(
       }
     }
 
-    // Same-page diagrams as the retrieved text chunk
+    if (meta.blockId) {
+      tryAdd(byId.get(meta.blockId));
+    }
+
     if (meta.page != null) {
       for (const img of byPage.get(meta.page) ?? []) {
         tryAdd(img, img.title || `Figure (page ${meta.page})`);
       }
-    }
-
-    // Direct block id match (rare but useful)
-    if (meta.blockId) {
-      tryAdd(byId.get(meta.blockId));
     }
   }
 

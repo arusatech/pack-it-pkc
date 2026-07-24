@@ -1,7 +1,10 @@
 import mupdf from "mupdf";
-import { plainChemistryToMhchem } from "./chemistry-normalize.js";
+import {
+  looksLikeChemistry,
+  plainChemistryToMhchem,
+} from "./chemistry-normalize.js";
 import { extractFormSegmentsFromWords } from "./extract-form-segments.js";
-import { plainMathToLatex } from "./math-normalize.js";
+import { looksLikeMath, plainMathToLatex } from "./math-normalize.js";
 import { pageToWords } from "./mupdf-words.js";
 import type { PdfBBox, PdfBlock, PdfQaBlock, PdfTableBlock, PdfTextBlock } from "./pdf-block-types.js";
 import { tableRowsToMarkdown } from "./pdf-blocks-to-markdown.js";
@@ -9,6 +12,43 @@ import { asQaBlock, isQaSegment, qaPart, qaPartsToContent } from "./pdf-qa.js";
 import type { PdfPageLike, PdfWord } from "./pdf-word-types.js";
 
 const MAX_IMAGE_SEARCH_TOKENS = 80;
+
+const CHEM_HINT =
+  /(?:\b(?:aq|mol|precipitate)\b|->|<->|\([slg]\)|[A-Z][a-z]?\d*[+-]|[A-Z][a-z]?\d+[A-Za-z]|\\ce\{)/i;
+
+/**
+ * Formula-tag OCR → mhchem \\ce{…}, or latex when the box is clearly math
+ * (integrals / trig) without chemistry markers.
+ */
+export function processTaggedFormulaText(plain: string): {
+  content: string;
+  contentFormat: NonNullable<PdfTextBlock["contentFormat"]>;
+} {
+  const t = plain.trim();
+  if (!t) {
+    return { content: "\\ce{}", contentFormat: "mhchem" };
+  }
+
+  const chemish = looksLikeChemistry(t) || CHEM_HINT.test(t);
+  const mathish = looksLikeMath(t);
+
+  if (mathish && !chemish) {
+    return {
+      content: plainMathToLatex(t, t.length > 40),
+      contentFormat: "latex",
+    };
+  }
+
+  const content = plainChemistryToMhchem(t, { force: true });
+  const trimmed = content.trim();
+  const contentFormat: NonNullable<PdfTextBlock["contentFormat"]> =
+    /^\\ce\{[\s\S]*\}$/.test(trimmed)
+      ? "mhchem"
+      : /\\ce\{|\$/.test(trimmed)
+        ? "mixed"
+        : "plain";
+  return { content, contentFormat };
+}
 
 /** Tokenise OCR / PDF text for image search (annadata-app SegmentProcessor). */
 export function extractSearchTokensFromText(rawText: string): string[] {
@@ -161,24 +201,23 @@ export function processBlockRegionFromPdf(
 
   if (block.segmentTag === "formula") {
     const plain = text.trim() || stripFormulaPlaceholder(block.content);
-    const normalized = plain
-      ? plainChemistryToMhchem(plain)
-      : "(formula — no text found; edit manually)";
-    // Prose mistagged as formula → mixed (ions wrapped); pure formula → mhchem.
-    const contentFormat: PdfTextBlock["contentFormat"] =
-      !plain
-        ? "mhchem"
-        : /^\\ce\{[\s\S]*\}$/.test(normalized.trim())
-          ? "mhchem"
-          : /\\ce\{|\$/.test(normalized)
-            ? "mixed"
-            : "plain";
+    if (!plain) {
+      return {
+        type: "text",
+        segmentTag: "formula",
+        contentFormat: "mhchem",
+        content: "(formula — no text found; edit manually)",
+        lines: ["(formula — no text found; edit manually)"],
+      } satisfies Partial<PdfTextBlock>;
+    }
+
+    const processed = processTaggedFormulaText(plain);
     const formulaPatch: Partial<PdfTextBlock> = {
       type: "text",
       segmentTag: "formula",
-      contentFormat,
-      content: normalized,
-      lines: normalized.split("\n"),
+      contentFormat: processed.contentFormat,
+      content: processed.content,
+      lines: processed.content.split("\n"),
     };
     return formulaPatch;
   }

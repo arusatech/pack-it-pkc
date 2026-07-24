@@ -1,7 +1,7 @@
 /**
  * Shared local GGUF catalog — browser (OPFS) and Node cache.
  *
- * Pipeline models: BGE-micro (embed) + SmolLM2 (chat). LFM2 removed.
+ * Pipeline models: BGE-micro (embed) + SmolLM2 (chat).
  */
 
 export const DEFAULT_OFFLINE_MODEL_ID = "bge_micro_v2";

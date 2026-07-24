@@ -17,8 +17,8 @@ import {
 const CHEM_SYSTEM = [
   "You convert OCR chemistry equations to mhchem LaTeX.",
   "Reply with ONLY one line: \\ce{...}",
-  "Use ^{2+} for ion charges, (aq)/(s)/(g)/(l) for states, -> for reaction arrows.",
-  "Example: Zn(s) + Cu^{2+}(aq) -> Zn^{2+}(aq) + Cu(s)",
+  "Inside \\ce use Cu^2+ (not Cu^{2+}), (aq)/(s)/(g)/(l) for states, -> for reaction arrows.",
+  "Example: Zn(s) + Cu^2+(aq) -> Zn^2+(aq) + Cu(s)",
 ].join(" ");
 
 export interface ChemistryLlmAssistOptions {

@@ -167,6 +167,7 @@ export function polishStudyChatReply(text: string): string {
   s = normalizeChemistryInText(s);
   s = stripSpuriousChemistryWraps(s);
   s = dedupeAdjacentChemistryBlocks(s);
+  s = dedupeRepeatedChemistryBlocks(s);
   s = s.replace(/\s+/g, " ").trim();
   // Never leave a truncated \\ce{Zn(s) + for KaTeX to choke on.
   return dropIncompleteMathLocal(s);
@@ -193,6 +194,97 @@ export function dedupeAdjacentChemistryBlocks(text: string): string {
     });
   }
   return s;
+}
+
+/** Normalize chemistry inners for duplicate detection. */
+function chemistryDedupeKey(inner: string): string {
+  return inner
+    .replace(/\$/g, "")
+    .replace(/\\ce\{|\\pu\{/g, "")
+    .replace(/\}/g, "")
+    .replace(/\s+/g, "")
+    .replace(/\^{([^}]+)}/g, "^$1")
+    .replace(/[{}]/g, "")
+    .toLowerCase();
+}
+
+type CeSpan = {
+  start: number;
+  end: number;
+  inner: string;
+  full: string;
+};
+
+/** Locate every \\ce{…} / $\\ce{…}$ span with brace matching. */
+function findCeSpans(text: string): CeSpan[] {
+  const spans: CeSpan[] = [];
+  let i = 0;
+  while (i < text.length) {
+    const dollar = text.indexOf("$\\ce{", i);
+    const bare = text.indexOf("\\ce{", i);
+    let start = -1;
+    let withDollar = false;
+    if (dollar >= 0 && (bare < 0 || dollar <= bare)) {
+      start = dollar;
+      withDollar = true;
+    } else if (bare >= 0) {
+      start = bare;
+    }
+    if (start < 0) break;
+
+    const ceStart = withDollar ? start + 1 : start;
+    const openBrace = ceStart + "\\ce{".length - 1;
+    let depth = 0;
+    let j = openBrace;
+    for (; j < text.length; j++) {
+      if (text[j] === "{") depth++;
+      else if (text[j] === "}") {
+        depth--;
+        if (depth === 0) break;
+      }
+    }
+    if (depth !== 0) break;
+
+    let end = j + 1;
+    if (withDollar && text[end] === "$") end += 1;
+    const full = text.slice(start, end);
+    const inner = text.slice(openBrace + 1, j);
+    spans.push({ start, end, inner, full });
+    i = end;
+  }
+  return spans;
+}
+
+/**
+ * Keep the first occurrence of each chemistry formula; drop later repeats even
+ * when separated by short prose (e.g. "chemical $\\ce{…}$ electrical $\\ce{…}$").
+ */
+export function dedupeRepeatedChemistryBlocks(text: string): string {
+  if (!/\\ce\{/.test(text)) return text;
+
+  const spans = findCeSpans(text);
+  if (spans.length < 2) return text;
+
+  const seen = new Set<string>();
+  const drop = new Set<number>();
+  for (let idx = 0; idx < spans.length; idx++) {
+    const key = chemistryDedupeKey(spans[idx]!.inner);
+    if (!key) continue;
+    if (seen.has(key)) drop.add(idx);
+    else seen.add(key);
+  }
+  if (drop.size === 0) return text;
+
+  let out = "";
+  let cursor = 0;
+  for (let idx = 0; idx < spans.length; idx++) {
+    const span = spans[idx]!;
+    out += text.slice(cursor, span.start);
+    if (!drop.has(idx)) out += span.full;
+    cursor = span.end;
+  }
+  out += text.slice(cursor);
+  return out.replace(/[ \t]{2,}/g, " ").replace(/\s+([.,;:!?])/g, "$1").trim();
 }
 
 function dropIncompleteMathLocal(text: string): string {

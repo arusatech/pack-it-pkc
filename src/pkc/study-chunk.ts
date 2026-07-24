@@ -117,32 +117,60 @@ export function packSentencesIntoChunks(
   return chunks;
 }
 
-function chunkableKind(kind: StudyBlockKind): boolean {
-  return (
-    kind === "text" ||
-    kind === "heading" ||
-    kind === "list" ||
-    kind === "qa" ||
-    kind === "formula" ||
-    kind === "math" ||
-    kind === "table"
-  );
+function uniqNonEmpty(parts: Array<string | undefined | null>): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of parts) {
+    const t = (raw ?? "").trim();
+    if (!t || seen.has(t)) continue;
+    seen.add(t);
+    out.push(t);
+  }
+  return out;
 }
 
-function textsForBlock(block: StudyBlock): string[] {
-  if (block.kind === "image") return [];
-  if (block.kind === "qa") {
-    const parts = [block.question, block.answer].filter((t) => (t ?? "").trim().length > 0) as string[];
-    return parts.length ? parts : block.content ? [block.content] : [];
+/**
+ * Extract RAG-indexable text units from any study block.
+ *
+ * Architecture rule: **every block that yields text is chunked → BGE-embedded → USearch**.
+ * Kind-specific shaping (QA pair, formula atom, image OCR+caption, table markdown)
+ * lives here. Unknown / future kinds fall through to `title` + `content`.
+ *
+ * Do not maintain a hard allow-list of kinds for indexing — only skip when empty.
+ */
+export function textsForStudyBlock(block: StudyBlock): string[] {
+  switch (block.kind) {
+    case "qa": {
+      const parts = uniqNonEmpty([block.question, block.answer]);
+      if (parts.length) return parts;
+      return uniqNonEmpty([block.content]);
+    }
+    case "formula":
+    case "math": {
+      // Keep expressions atomic (do not sentence-split).
+      return uniqNonEmpty([block.title ? `${block.title}\n${block.content}` : block.content]);
+    }
+    case "image": {
+      // `content` already merges caption + OCR in toStudyBlock — do not also
+      // emit `ocrText` or the same reaction is indexed (and retrieved) twice.
+      return uniqNonEmpty([block.title, block.content]);
+    }
+    case "table": {
+      return uniqNonEmpty([block.title, block.content]);
+    }
+    default: {
+      // text | heading | list | any future kind with content
+      const body = uniqNonEmpty([block.content]);
+      return body.length ? body : uniqNonEmpty([block.title]);
+    }
   }
-  if (block.kind === "formula" || block.kind === "math") {
-    const t = block.content.trim();
-    return t ? [t] : [];
-  }
-  return block.content.trim() ? [block.content] : [];
 }
 
-/** Build RAG chunks from study blocks (embeddings filled later). */
+function shouldSentenceSplit(kind: StudyBlockKind): boolean {
+  return kind !== "formula" && kind !== "math" && kind !== "table";
+}
+
+/** Build RAG chunks from study blocks (embeddings filled later by BGE). */
 export function chunkStudyBlocks(
   blocks: StudyBlock[],
   options?: ChunkStudyBlocksOptions | Partial<Pick<StudyPipelineConfig, "chunkSizeTokens" | "chunkOverlapTokens">>,
@@ -154,25 +182,28 @@ export function chunkStudyBlocks(
   const chunks: RagChunk[] = [];
 
   for (const block of blocks) {
-    if (!chunkableKind(block.kind)) continue;
-    const sources = textsForBlock(block);
+    const sources = textsForStudyBlock(block);
+    if (!sources.length) continue;
+
     let local = 0;
     for (const source of sources) {
       let units: string[];
-      if (block.kind === "formula" || block.kind === "math") {
-        units = [source.slice(0, maxChars)];
+      if (!shouldSentenceSplit(block.kind)) {
+        units = [source.slice(0, maxChars)].filter((t) => t.trim().length > 0);
       } else {
         const sentences = splitSentences(source);
         units =
           sentences.length > 0
             ? packSentencesIntoChunks(sentences, sizeTokens, overlapTokens)
-            : source.trim().length >= 12
+            : source.trim().length >= 8
               ? packSentencesIntoChunks(
                   [source.trim().slice(0, maxChars)],
                   sizeTokens,
                   overlapTokens,
                 )
-              : [];
+              : source.trim()
+                ? [source.trim().slice(0, maxChars)]
+                : [];
       }
       for (const text of units) {
         chunks.push({

@@ -89,8 +89,14 @@ export {
   CHESS_PLAYER_VERSION,
   type ChessPlayerConfig,
 } from "./games/chess/build-chess-player-html.js";
-export { blocksToStudyDocumentParts } from "./study-from-blocks.js";
-export { chunkStudyBlocks, splitSentences, packSentencesIntoChunks, type ChunkStudyBlocksOptions } from "./study-chunk.js";
+export { blocksToStudyDocumentParts, toStudyBlock } from "./study-from-blocks.js";
+export {
+  chunkStudyBlocks,
+  textsForStudyBlock,
+  splitSentences,
+  packSentencesIntoChunks,
+  type ChunkStudyBlocksOptions,
+} from "./study-chunk.js";
 export {
   STUDY_CHUNK_SIZE_TOKENS,
   STUDY_CHUNK_OVERLAP_TOKENS,

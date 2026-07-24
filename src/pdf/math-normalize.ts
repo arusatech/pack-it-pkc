@@ -37,7 +37,7 @@ const UNICODE_MATH_REPLACEMENTS: Array<[RegExp, string]> = [
 ];
 
 const MATH_INDICATORS =
-  /(?:\\frac|\\sqrt|sqrt\s*\(|\\int|\\sum|\\lim|\\partial|\\pi|\\alpha|\\beta|\\theta|\\leq|\\geq|\\neq|\\infty|\^{|_\{|=\s*[a-zA-Z]|[a-zA-Z]\s*=\s*|[∫∑√π±≤≥≠≈∞]|\d+\s*\/\s*\d+)/;
+  /(?:\\frac|\\sqrt|sqrt\s*\(|\\int|\\sum|\\lim|\\partial|\\pi|\\alpha|\\beta|\\theta|\\leq|\\geq|\\neq|\\infty|\^{|_\{|=\s*[a-zA-Z]|[a-zA-Z]\s*=\s*|[∫∑√π±≤≥≠≈∞]|\d+\s*\/\s*\d+|\b(?:sin|cos|tan|cot|sec|csc|log|ln|arcsin|arccos|arctan)\s*\()/;
 
 const MATH_LINE =
   /^[\s0-9a-zA-Z+\-*/=^_{}().,\\∫∑√π±≤≥≠≈∞→←\s]+$/;
@@ -98,6 +98,31 @@ export function plainMathToLatex(plain: string, display = false): string {
 
   s = s.replace(/sqrt\s*\(\s*([^)]+)\s*\)/gi, '\\sqrt{$1}');
   s = s.replace(/sqrt\s*([a-zA-Z0-9]+)/gi, '\\sqrt{$1}');
+
+  s = s.replace(
+    /\b(arcsin|arccos|arctan|sin|cos|tan|cot|sec|csc|log|ln)\b/gi,
+    (_m, fn: string) => `\\${fn.toLowerCase()}`,
+  );
+
+  // int_0^1 f(x) dx / ∫ already mapped → \int_{0}^{1}
+  s = s.replace(
+    /\\int\s*(?:_\s*\{?([^}\s^]+)\}?)?\s*(?:\^\s*\{?([^}\s]+)\}?)?/g,
+    (_m, lo: string | undefined, hi: string | undefined) => {
+      let out = '\\int';
+      if (lo) out += `_{${lo}}`;
+      if (hi) out += `^{${hi}}`;
+      return out;
+    },
+  );
+  s = s.replace(
+    /\bint\s*(?:_\s*\{?([^}\s^]+)\}?)?\s*(?:\^\s*\{?([^}\s]+)\}?)?/gi,
+    (_m, lo: string | undefined, hi: string | undefined) => {
+      let out = '\\int';
+      if (lo) out += `_{${lo}}`;
+      if (hi) out += `^{${hi}}`;
+      return out;
+    },
+  );
 
   s = s.replace(
     /(^|[^\w\\])([a-zA-Z])\s*(\d+)(?![a-zA-Z])/g,

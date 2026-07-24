@@ -109,13 +109,13 @@ import {
   downloadModel,
   ensureModelReady,
   ensureEmbeddingModelReady,
-  LFM2_CHAT_MODEL_ID,
+  SMOL_CHAT_MODEL_ID,
   DEFAULT_OFFLINE_MODEL_ID,
 } from "@annadata/pack-it-pkc";
 
-await downloadModel(LFM2_CHAT_MODEL_ID, { onProgress: (p) => console.log(p.percentage) });
+await downloadModel(SMOL_CHAT_MODEL_ID, { onProgress: (p) => console.log(p.percentage) });
 // PWA → OPFS; native Capacitor → @capacitor/filesystem Data dir; Node → ~/.cache/pack-it-pkc/models
-await ensureModelReady(llm, LFM2_CHAT_MODEL_ID);
+await ensureModelReady(llm, SMOL_CHAT_MODEL_ID);
 await ensureEmbeddingModelReady(llm, DEFAULT_OFFLINE_MODEL_ID);
 ```
 

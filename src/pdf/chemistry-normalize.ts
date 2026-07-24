@@ -19,17 +19,54 @@ const CHEM_ARROW_REPLACEMENTS: Array<[RegExp, string]> = [
   [/\s*=\s*(?=[A-Z])/g, ' -> '],
 ];
 
-export function normalizeArrowSymbols(text: string): string {
+export function normalizeArrowSymbols(
+  text: string,
+  opts?: { forceChem?: boolean },
+): string {
   let out = text;
   for (const [re, rep] of UNCONDITIONAL_ARROW_REPLACEMENTS) {
     out = out.replace(re, rep);
   }
-  if (looksLikeChemistry(out)) {
+  if (opts?.forceChem || looksLikeChemistry(out)) {
     for (const [re, rep] of CHEM_ARROW_REPLACEMENTS) {
       out = out.replace(re, rep);
     }
   }
   return out.replace(/\s+/g, ' ').trim();
+}
+
+const UNICODE_CHEM_DIGIT: Record<string, string> = {
+  "₀": "0",
+  "₁": "1",
+  "₂": "2",
+  "₃": "3",
+  "₄": "4",
+  "₅": "5",
+  "₆": "6",
+  "₇": "7",
+  "₈": "8",
+  "₉": "9",
+  "⁰": "0",
+  "¹": "1",
+  "²": "2",
+  "³": "3",
+  "⁴": "4",
+  "⁵": "5",
+  "⁶": "6",
+  "⁷": "7",
+  "⁸": "8",
+  "⁹": "9",
+  "⁺": "+",
+  "⁻": "-",
+};
+
+/** H₂O / Cu²⁺ → H2O / Cu2+ so ion + mhchem rules can finish the job. */
+export function normalizeUnicodeChemistryDigits(text: string): string {
+  let out = "";
+  for (const ch of text) {
+    out += UNICODE_CHEM_DIGIT[ch] ?? ch;
+  }
+  return out;
 }
 
 /**
@@ -157,12 +194,28 @@ export function isLowConfidenceNormalization(plain: string, mhchem: string): boo
   return chemistryNormalizeConfidence(plain, mhchem) < 0.72;
 }
 
+export type ChemistryNormalizeOptions = {
+  /**
+   * User tagged Formula — prefer a single \\ce{…} result.
+   * Extracts reaction / formula spans when OCR also grabbed surrounding words.
+   */
+  force?: boolean;
+};
+
 /** Convert one chemistry line to \\ce{…} (no $ delimiters).
- *  Never wraps English prose — use normalizeChemistryInText for mixed regions.
+ *  Without `force`, never wraps English prose — use normalizeChemistryInText.
+ *  With `force` (formula tag), always produce \\ce{…} around the best chem span.
  */
-export function plainChemistryToMhchem(plain: string): string {
+export function plainChemistryToMhchem(
+  plain: string,
+  opts?: ChemistryNormalizeOptions,
+): string {
   let s = plain.trim();
-  if (!s) return s;
+  if (!s) return opts?.force ? "\\ce{}" : s;
+
+  if (opts?.force) {
+    return forceTaggedFormulaToMhchem(s);
+  }
 
   if (s.startsWith("\\ce{") && s.endsWith("}")) {
     const inner = s.slice(4, -1);
@@ -179,7 +232,93 @@ export function plainChemistryToMhchem(plain: string): string {
   s = normalizeArrowSymbols(s);
   s = normalizeIonCharges(s);
   s = spaceReactionPlusOperators(s);
+  // mhchem wants Cu^2+ not Cu^{2+} inside \\ce{…} (^{…} can render as “CuX”).
+  s = s.replace(/\^{([^}]+)}/g, "^$1");
   return `\\ce{${s}}`;
+}
+
+/** Body cleanup for forced \\ce{…} (ions, arrows, mhchem charge syntax). */
+function tidyCeForceInner(inner: string): string {
+  let s = normalizeUnicodeChemistryDigits(inner.trim());
+  s = normalizeArrowSymbols(s, { forceChem: true });
+  s = normalizeIonCharges(s);
+  s = spaceReactionPlusOperators(s);
+  s = s.replace(/\^{([^}]+)}/g, "^$1");
+  return s.replace(/\s+/g, " ").trim();
+}
+
+/**
+ * Formula-tag path: always return \\ce{…}.
+ * Prefer extracting a reaction / compact formula when OCR mixed in labels.
+ */
+function forceTaggedFormulaToMhchem(plain: string): string {
+  let s = plain.trim();
+  if (s.startsWith("\\ce{") && s.endsWith("}")) {
+    const inner = s.slice(4, -1);
+    if (isRealChemistryFormula(inner) || !isMostlyProse(inner)) {
+      return `\\ce{${tidyCeForceInner(inner)}}`;
+    }
+    s = inner;
+  }
+
+  s = normalizeUnicodeChemistryDigits(s);
+  s = normalizeArrowSymbols(s, { forceChem: /[A-Z][a-z]?/.test(s) });
+  s = normalizeIonCharges(s);
+  s = spaceReactionPlusOperators(s);
+
+  const span = extractPrimaryChemistrySpan(s);
+  if (span) {
+    return `\\ce{${tidyCeForceInner(span)}}`;
+  }
+
+  // Whole region is a compact formula (user boxed only the formula).
+  if (!isMostlyProse(s) || isRealChemistryFormula(s) || looksLikeChemistry(s)) {
+    return `\\ce{${tidyCeForceInner(s)}}`;
+  }
+
+  // Still force a wrap on the cleaned string so editors always see \\ce{…}.
+  return `\\ce{${tidyCeForceInner(s)}}`;
+}
+
+/**
+ * Best reaction / formula span inside OCR that may include labels or prose.
+ */
+export function extractPrimaryChemistrySpan(text: string): string | null {
+  const t = normalizeIonCharges(
+    normalizeArrowSymbols(normalizeUnicodeChemistryDigits(text), {
+      forceChem: /[A-Z][a-z]?/.test(text),
+    }),
+  );
+  if (!t.trim()) return null;
+
+  const species =
+    "[A-Z][a-z]?(?:\\d*(?:\\^{[^}]+}|[+-]+))?(?:\\s*\\((?:aq|s|l|g)\\))?";
+  const reactionRe = new RegExp(
+    `(${species}(?:\\s*\\+\\s*${species})*\\s*(?:->|<->|<-)\\s*${species}(?:\\s*\\+\\s*${species})*)`,
+  );
+  const reaction = reactionRe.exec(t);
+  if (reaction?.[1] && !isMostlyProse(reaction[1])) {
+    return reaction[1].trim();
+  }
+
+  // Comma-separated salts / species: ZnSO4, CuSO4
+  const listRe =
+    /([A-Z][a-z]?(?:[A-Za-z0-9]|_\{[^}]+\}|\^{[^}]+}|\([^)]*\))*(?:\s*,\s*[A-Z][a-z]?(?:[A-Za-z0-9]|_\{[^}]+\}|\^{[^}]+}|\([^)]*\))+)+)/;
+  const list = listRe.exec(t);
+  if (list?.[1] && isRealChemistryFormula(list[1].replace(/\s+/g, " "))) {
+    return list[1].replace(/\s+/g, " ").trim();
+  }
+
+  // Single ion / compound token (no trailing \b — ")" after (aq) is not a word char)
+  const singleRe =
+    /\b([A-Z][a-z]?(?:\d+)?(?:\^{[^}]+}|[0-9]*[+-]+)?(?:\((?:aq|s|l|g)\))?)(?![A-Za-z0-9])/g;
+  let best: string | null = null;
+  for (const m of t.matchAll(singleRe)) {
+    const tok = m[1]!;
+    if (!isRealChemistryFormula(tok)) continue;
+    if (!best || tok.length > best.length) best = tok;
+  }
+  return best;
 }
 
 /** Add spaces around + between species without breaking ^{2+} charge markers. */

@@ -15,14 +15,12 @@ import {
   extractImageRegionTextFromPdf,
   extractSearchTokensFromText,
   processBlockRegionFromPdf,
+  processTaggedFormulaText,
 } from "./pdf-block-region-processor.js";
 import { extractPdfPageBlocks } from "./pdf-extractor.js";
 import { asQaBlock, isQaPlaceholder, isQaSegment, qaPart, qaPartsToContent } from "./pdf-qa.js";
 import { containsMathOrChemistry, mountFormulaPreview } from "./katex-service.js";
-import {
-  contentHasChemistryMarkup,
-  looksLikeChemistry,
-} from "./chemistry-normalize.js";
+import { contentHasChemistryMarkup } from "./chemistry-normalize.js";
 import { llmPlainToMhchem } from "./chemistry-llm-assist.js";
 import { llmPlainToLatex } from "./math-llm-assist.js";
 import { collapseNewlinesToSpaces, WRAP_TOGGLE_ICON_SVG } from "./pdf-block-text-wrap.js";
@@ -1404,8 +1402,7 @@ export class PdfCanvasEditor {
 
     const refreshPreview = (content: string) => {
       const trimmed = content.trim();
-      // Always show a preview for formula/math tags so OCR plain text is visible,
-      // but only wrap as \\ce{…} / $$…$$ when it actually looks like chemistry/math.
+      // Always show a preview for formula/math tags so OCR plain text is visible.
       preview.hidden = !trimmed;
       if (!trimmed) {
         previewBody.innerHTML = "";
@@ -1418,8 +1415,10 @@ export class PdfCanvasEditor {
         /\\ce\{|\\pu\{|\\frac|\\sqrt|\^{|_\{|\$/.test(content);
 
       if (!hasMarkup) {
-        if (block.segmentTag === "formula" && looksLikeChemistry(trimmed)) {
-          forPreview = `\\ce{${trimmed}}`;
+        if (block.segmentTag === "formula") {
+          // Formula tag → force \\ce{…} (or latex for clear math OCR).
+          const processed = processTaggedFormulaText(trimmed);
+          forPreview = processed.content;
         } else if (block.segmentTag === "math" && trimmed.length <= 120) {
           // Short math-like OCR only — long prose stays plain text in the preview.
           const wordCount = trimmed.split(/\s+/).filter(Boolean).length;
