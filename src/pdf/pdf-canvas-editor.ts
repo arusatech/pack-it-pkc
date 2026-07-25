@@ -1396,30 +1396,11 @@ export class PdfCanvasEditor {
       const ocrArea = document.createElement("textarea");
       ocrArea.className = "pce-textarea pce-image-ocr";
       ocrArea.rows = 4;
-      ocrArea.placeholder = "Parsed text from this region (editable)";
+      ocrArea.placeholder = "Parsed text from this region (editable) — \\ce{…} / $…$ supported";
       ocrArea.value = block.ocrText ?? "";
       ocrArea.addEventListener("click", (e) => e.stopPropagation());
 
-      // Live preview (same as text blocks) so \ce{…} / math edits render here too.
-      const ocrPreview = document.createElement("div");
-      ocrPreview.className = "pce-formula-preview";
-      const ocrPreviewLabel = document.createElement("span");
-      ocrPreviewLabel.className = "pce-formula-preview-label";
-      ocrPreviewLabel.textContent = "Preview";
-      const ocrPreviewBody = document.createElement("div");
-      ocrPreviewBody.className = "pce-formula-render";
-      ocrPreview.append(ocrPreviewLabel, ocrPreviewBody);
-
-      const refreshOcrPreview = (content: string) => {
-        const show = contentHasChemistryMarkup(content);
-        ocrPreview.hidden = !show;
-        if (!show) {
-          ocrPreviewBody.innerHTML = "";
-          return;
-        }
-        mountFormulaPreview(ocrPreviewBody, content, { displayMode: false });
-      };
-
+      const { el: ocrPreview, refresh: refreshOcrPreview } = this.createLivePreview();
       ocrArea.addEventListener("input", () => {
         const ocrText = ocrArea.value;
         this.patchBlock(block.id, {
@@ -1444,11 +1425,17 @@ export class PdfCanvasEditor {
       const area = document.createElement("textarea");
       area.className = "pce-textarea";
       area.rows = Math.min(12, tableBlock.rows.length + 2);
+      area.placeholder = "Table markdown — \\ce{…} / $…$ supported";
       area.value = tableBlock.content;
+      area.addEventListener("click", (e) => e.stopPropagation());
+
+      const { el: tablePreview, refresh: refreshTablePreview } = this.createLivePreview();
       area.addEventListener("input", () => {
         this.patchBlock(block.id, { content: area.value, rows: tableBlock.rows });
+        refreshTablePreview(area.value);
       });
-      card.append(area);
+      card.append(area, tablePreview);
+      refreshTablePreview(area.value);
 
       const syncBtn = document.createElement("button");
       syncBtn.type = "button";
@@ -1458,6 +1445,7 @@ export class PdfCanvasEditor {
         const synced = syncTableBlockContent(tableBlock);
         this.patchBlock(block.id, synced);
         area.value = synced.content;
+        refreshTablePreview(synced.content);
       });
       card.append(syncBtn);
     } else if (block.type === "qa" || isQaSegment(block)) {
@@ -1481,6 +1469,42 @@ export class PdfCanvasEditor {
   }
 
   /**
+   * Shared live Preview panel for every editable field (text / formula / math /
+   * QA / table / image OCR). Shown whenever content is non-empty.
+   */
+  private createLivePreview(options?: {
+    displayMode?: boolean;
+    /** Transform content before KaTeX mount (formula/math tags). */
+    prepare?: (content: string) => { content: string; displayMode?: boolean };
+  }): { el: HTMLElement; refresh: (content: string) => void } {
+    const preview = document.createElement("div");
+    preview.className = "pce-formula-preview";
+    const previewLabel = document.createElement("span");
+    previewLabel.className = "pce-formula-preview-label";
+    previewLabel.textContent = "Preview";
+    const previewBody = document.createElement("div");
+    previewBody.className = "pce-formula-render";
+    previewBody.setAttribute("aria-label", "Preview");
+    preview.append(previewLabel, previewBody);
+
+    const refresh = (content: string) => {
+      const trimmed = content.trim();
+      preview.hidden = !trimmed;
+      if (!trimmed) {
+        previewBody.innerHTML = "";
+        return;
+      }
+      const prepared = options?.prepare?.(content);
+      const forPreview = prepared?.content ?? content;
+      mountFormulaPreview(previewBody, forPreview, {
+        displayMode: prepared?.displayMode ?? options?.displayMode ?? false,
+      });
+    };
+
+    return { el: preview, refresh };
+  }
+
+  /**
    * Text / heading / list editor — supports manual \\ce{…} in any region with live preview.
    */
   private createProseEditor(block: PdfBlock): HTMLElement {
@@ -1494,24 +1518,7 @@ export class PdfCanvasEditor {
     area.value = block.content;
     area.addEventListener("click", (e) => e.stopPropagation());
 
-    const preview = document.createElement("div");
-    preview.className = "pce-formula-preview";
-    const previewLabel = document.createElement("span");
-    previewLabel.className = "pce-formula-preview-label";
-    previewLabel.textContent = "Preview";
-    const previewBody = document.createElement("div");
-    previewBody.className = "pce-formula-render";
-    preview.append(previewLabel, previewBody);
-
-    const refreshPreview = (content: string) => {
-      const show = contentHasChemistryMarkup(content);
-      preview.hidden = !show;
-      if (!show) {
-        previewBody.innerHTML = "";
-        return;
-      }
-      mountFormulaPreview(previewBody, content, { displayMode: false });
-    };
+    const { el: preview, refresh: refreshPreview } = this.createLivePreview();
 
     area.addEventListener("input", () => {
       const content = area.value;
@@ -1545,50 +1552,31 @@ export class PdfCanvasEditor {
     area.value = block.content;
     area.addEventListener("click", (e) => e.stopPropagation());
 
-    const preview = document.createElement("div");
-    preview.className = "pce-formula-preview";
-    const previewLabel = document.createElement("span");
-    previewLabel.className = "pce-formula-preview-label";
-    previewLabel.textContent = "Preview";
-    const previewBody = document.createElement("div");
-    previewBody.className = "pce-formula-render";
-    previewBody.setAttribute("aria-label", "Preview");
-    preview.append(previewLabel, previewBody);
+    const { el: preview, refresh: refreshPreview } = this.createLivePreview({
+      prepare: (content) => {
+        const trimmed = content.trim();
+        let forPreview = content;
+        const hasMarkup =
+          containsMathOrChemistry(content) ||
+          /\\ce\{|\\pu\{|\\frac|\\sqrt|\^{|_\{|\$/.test(content);
 
-    const refreshPreview = (content: string) => {
-      const trimmed = content.trim();
-      // Always show a preview for formula/math tags so OCR plain text is visible.
-      preview.hidden = !trimmed;
-      if (!trimmed) {
-        previewBody.innerHTML = "";
-        return;
-      }
-
-      let forPreview = content;
-      const hasMarkup =
-        containsMathOrChemistry(content) ||
-        /\\ce\{|\\pu\{|\\frac|\\sqrt|\^{|_\{|\$/.test(content);
-
-      if (!hasMarkup) {
-        if (block.segmentTag === "formula") {
-          // Formula tag → force \\ce{…} (or latex for clear math OCR).
-          const processed = processTaggedFormulaText(trimmed);
-          forPreview = processed.content;
-        } else if (block.segmentTag === "math" && trimmed.length <= 120) {
-          // Short math-like OCR only — long prose stays plain text in the preview.
-          const wordCount = trimmed.split(/\s+/).filter(Boolean).length;
-          if (wordCount <= 12 || /[=+\-*/^_{}\\]/.test(trimmed)) {
-            forPreview = `$$${trimmed}$$`;
+        if (!hasMarkup) {
+          if (block.segmentTag === "formula") {
+            const processed = processTaggedFormulaText(trimmed);
+            forPreview = processed.content;
+          } else if (block.segmentTag === "math" && trimmed.length <= 120) {
+            const wordCount = trimmed.split(/\s+/).filter(Boolean).length;
+            if (wordCount <= 12 || /[=+\-*/^_{}\\]/.test(trimmed)) {
+              forPreview = `$$${trimmed}$$`;
+            }
           }
         }
-      }
-      // mountFormulaPreview → prepareContentForAutoRender unwraps spurious \\ce{prose}
-      // and promotes Zn^{2+} / Cu^{2+} ions for display.
-
-      mountFormulaPreview(previewBody, forPreview, {
-        displayMode: block.segmentTag === "formula" || forPreview.trim().startsWith("$$"),
-      });
-    };
+        return {
+          content: forPreview,
+          displayMode: block.segmentTag === "formula" || forPreview.trim().startsWith("$$"),
+        };
+      },
+    });
 
     area.addEventListener("input", () => {
       const format = block.segmentTag === "formula" ? "mhchem" : "latex";
@@ -1696,28 +1684,14 @@ export class PdfCanvasEditor {
     const qArea = document.createElement("textarea");
     qArea.className = "pce-textarea pce-qa-textarea";
     qArea.rows = 4;
-    qArea.placeholder = "Question text";
+    qArea.placeholder = "Question text — \\ce{…} / $…$ supported";
     qArea.value = qa.question.content;
+    const { el: qPreview, refresh: refreshQPreview } = this.createLivePreview();
     qArea.addEventListener("input", () => {
       this.patchQaPart(blockId, "question", qArea.value);
       refreshQPreview(qArea.value);
     });
     qArea.addEventListener("click", (e) => e.stopPropagation());
-
-    const qPreview = document.createElement("div");
-    qPreview.className = "pce-formula-preview";
-    const qPreviewLabel = document.createElement("span");
-    qPreviewLabel.className = "pce-formula-preview-label";
-    qPreviewLabel.textContent = "Preview";
-    const qPreviewBody = document.createElement("div");
-    qPreviewBody.className = "pce-formula-render";
-    qPreview.append(qPreviewLabel, qPreviewBody);
-    const refreshQPreview = (content: string) => {
-      const show = contentHasChemistryMarkup(content);
-      qPreview.hidden = !show;
-      if (show) mountFormulaPreview(qPreviewBody, content, { displayMode: false });
-      else qPreviewBody.innerHTML = "";
-    };
     qSub.append(qLabel, qArea, qPreview);
     refreshQPreview(qa.question.content);
 
@@ -1730,29 +1704,15 @@ export class PdfCanvasEditor {
     const aArea = document.createElement("textarea");
     aArea.className = "pce-textarea pce-qa-textarea";
     aArea.rows = 4;
-    aArea.placeholder = "Provide answer…";
+    aArea.placeholder = "Provide answer… — \\ce{…} / $…$ supported";
     aArea.value = qa.answer.content;
+    const { el: aPreview, refresh: refreshAPreview } = this.createLivePreview();
     aArea.addEventListener("input", () => {
       this.patchQaPart(blockId, "answer", aArea.value);
       aSub.classList.toggle("pce-qa-sub--empty", !aArea.value.trim());
       refreshAPreview(aArea.value);
     });
     aArea.addEventListener("click", (e) => e.stopPropagation());
-
-    const aPreview = document.createElement("div");
-    aPreview.className = "pce-formula-preview";
-    const aPreviewLabel = document.createElement("span");
-    aPreviewLabel.className = "pce-formula-preview-label";
-    aPreviewLabel.textContent = "Preview";
-    const aPreviewBody = document.createElement("div");
-    aPreviewBody.className = "pce-formula-render";
-    aPreview.append(aPreviewLabel, aPreviewBody);
-    const refreshAPreview = (content: string) => {
-      const show = contentHasChemistryMarkup(content);
-      aPreview.hidden = !show;
-      if (show) mountFormulaPreview(aPreviewBody, content, { displayMode: false });
-      else aPreviewBody.innerHTML = "";
-    };
     aSub.append(aLabel, aArea, aPreview);
     refreshAPreview(qa.answer.content);
 
