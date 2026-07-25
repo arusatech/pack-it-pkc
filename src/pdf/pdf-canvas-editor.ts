@@ -1469,11 +1469,18 @@ export class PdfCanvasEditor {
   }
 
   /**
-   * Shared live Preview panel for every editable field (text / formula / math /
-   * QA / table / image OCR). Shown whenever content is non-empty.
+   * Shared live Preview panel for editable fields.
+   * - Formula/math: show whenever content is non-empty (`when: "nonEmpty"`).
+   * - Text / QA / table / image OCR: only when chemistry markup is present
+   *   (`when: "chemistryMarkup"`, the default) so plain OCR prose stays clean.
    */
   private createLivePreview(options?: {
     displayMode?: boolean;
+    /**
+     * When to show the panel. Default `chemistryMarkup` matches prior UX for
+     * prose-like fields; formula/math pass `nonEmpty`.
+     */
+    when?: "chemistryMarkup" | "nonEmpty";
     /** Transform content before KaTeX mount (formula/math tags). */
     prepare?: (content: string) => { content: string; displayMode?: boolean };
   }): { el: HTMLElement; refresh: (content: string) => void } {
@@ -1487,10 +1494,14 @@ export class PdfCanvasEditor {
     previewBody.setAttribute("aria-label", "Preview");
     preview.append(previewLabel, previewBody);
 
+    const when = options?.when ?? "chemistryMarkup";
+
     const refresh = (content: string) => {
       const trimmed = content.trim();
-      preview.hidden = !trimmed;
-      if (!trimmed) {
+      const show =
+        when === "nonEmpty" ? !!trimmed : contentHasChemistryMarkup(content);
+      preview.hidden = !show;
+      if (!show) {
         previewBody.innerHTML = "";
         return;
       }
@@ -1553,6 +1564,7 @@ export class PdfCanvasEditor {
     area.addEventListener("click", (e) => e.stopPropagation());
 
     const { el: preview, refresh: refreshPreview } = this.createLivePreview({
+      when: "nonEmpty",
       prepare: (content) => {
         const trimmed = content.trim();
         let forPreview = content;
