@@ -34,6 +34,16 @@ describe("dedupeRepeatedChemistryBlocks", () => {
     expect(out).toMatch(/chemical/);
     expect(out).toMatch(/electrical energy/);
   });
+
+  it("handles display-math $$\\ce{…}$$ without stray dollar signs", () => {
+    const input = `$$\\ce{${EQ}}$$ then again $$\\ce{${EQ}}$$`;
+    const out = dedupeRepeatedChemistryBlocks(input);
+    expect((out.match(/\\ce\{/g) ?? []).length).toBe(1);
+    expect(out.startsWith("$$\\ce{")).toBe(true);
+    expect(out).toMatch(/\$\$\\ce\{[\s\S]*?\}\$\$/);
+    expect((out.match(/\$/g) ?? []).length % 2).toBe(0);
+    expect(out).not.toMatch(/\$\$\$/);
+  });
 });
 
 describe("polishStudyChatReply", () => {

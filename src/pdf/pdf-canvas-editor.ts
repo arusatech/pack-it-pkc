@@ -180,6 +180,8 @@ export class PdfCanvasEditor {
   private wrapOriginals = new Map<string, string>();
 
   private root!: HTMLElement;
+  private layoutEl!: HTMLElement;
+  private canvasCol!: HTMLElement;
   private wrapRef!: HTMLElement;
   private pageImg!: HTMLImageElement;
   private overlayLayer!: HTMLElement;
@@ -190,8 +192,12 @@ export class PdfCanvasEditor {
   private pageLabel!: HTMLElement;
   private resizeObserver: ResizeObserver | null = null;
   private lastRenderWidth = 0;
+  private lastObservedColWidth = 0;
   private renderGeneration = 0;
   private resizeRaf = 0;
+
+  /** Host must be wide enough for canvas + fixed sidebar + gap. */
+  private static readonly SIDE_LAYOUT_MIN_WIDTH = 920;
 
   constructor(options: PdfCanvasEditorOptions) {
     this.container = options.container;
@@ -214,9 +220,12 @@ export class PdfCanvasEditor {
   private async bootstrap(): Promise<void> {
     this.normalizeQaBlocks();
     await this.renderCurrentPage(true);
-    // Second pass after layout (Blocks panel may still be settling flex widths).
+    // Re-fit after layout settles (modal / splitter / IonContent size).
     requestAnimationFrame(() => {
-      void this.renderCurrentPage();
+      void this.renderCurrentPage(true);
+      requestAnimationFrame(() => {
+        void this.renderCurrentPage(true);
+      });
     });
   }
 
@@ -310,14 +319,16 @@ export class PdfCanvasEditor {
       }
     });
 
-    const layout = document.createElement("div");
-    layout.className = "pce-layout";
+    this.layoutEl = document.createElement("div");
+    this.layoutEl.className = "pce-layout";
 
-    const canvasCol = document.createElement("div");
-    canvasCol.className = "pce-canvas-col";
+    this.canvasCol = document.createElement("div");
+    this.canvasCol.className = "pce-canvas-col";
 
     this.wrapRef = document.createElement("div");
     this.wrapRef.className = "pce-canvas-wrap";
+    // Belt-and-suspenders: never allow an inner scrollbar on the wrap.
+    this.wrapRef.style.overflow = "hidden";
 
     this.pageImg = document.createElement("img");
     this.pageImg.className = "pce-page-img";
@@ -355,40 +366,131 @@ export class PdfCanvasEditor {
       this.tagMenuEl,
     );
 
-    // Debounced + width-threshold: scrollbar/layout feedback must not re-render forever.
+    // Observe host + canvas column width only — panel content height must
+    // never trigger a canvas re-fit (that was shrinking the page image).
     this.resizeObserver = new ResizeObserver(() => {
       if (this.resizeRaf) cancelAnimationFrame(this.resizeRaf);
       this.resizeRaf = requestAnimationFrame(() => {
         this.resizeRaf = 0;
+        const w =
+          Math.floor(this.canvasCol.clientWidth) ||
+          Math.floor(this.container.clientWidth);
+        if (
+          this.lastObservedColWidth > 0 &&
+          Math.abs(w - this.lastObservedColWidth) < 8
+        ) {
+          this.syncBlockPanelHeight();
+          return;
+        }
+        this.lastObservedColWidth = w;
         void this.renderCurrentPage();
       });
     });
-    this.resizeObserver.observe(this.wrapRef);
+    this.resizeObserver.observe(this.container);
 
-    canvasCol.append(this.wrapRef);
+    this.canvasCol.append(this.wrapRef);
+    this.resizeObserver.observe(this.canvasCol);
 
     this.blockPanel = document.createElement("div");
     this.blockPanel.className = "pce-block-panel";
 
-    layout.append(canvasCol, this.blockPanel);
-    this.root.append(toolbar, layout);
+    this.layoutEl.append(this.canvasCol, this.blockPanel);
+    this.root.append(toolbar, this.layoutEl);
     this.container.append(this.root);
+    this.syncLayoutMode();
 
     this.renderBlockPanel();
     this.updatePageNav();
   }
 
+  /**
+   * Toggle side-by-side from the host container width (not the viewport),
+   * so layout and PDF render width stay in sync inside modals.
+   */
+  private syncLayoutMode(): void {
+    const hostW = this.container.clientWidth;
+    this.layoutEl.classList.toggle(
+      "pce-layout--side",
+      hostW >= PdfCanvasEditor.SIDE_LAYOUT_MIN_WIDTH,
+    );
+  }
+
+  /** Bottom edge of the visible clip (IonContent / viewport), not the full document. */
+  private getVisibleClipBottom(): number {
+    let bottom = window.innerHeight;
+    const ion = this.container.closest("ion-content");
+    if (ion) {
+      const scroll =
+        (ion.shadowRoot?.querySelector(".inner-scroll") as HTMLElement | null) ?? null;
+      const rect = (scroll ?? ion).getBoundingClientRect();
+      if (rect.bottom > 0) bottom = Math.min(bottom, rect.bottom);
+    }
+    return bottom;
+  }
+
+  /**
+   * Canvas frame size = real column width × visible height under the column top.
+   * This is the box the full PDF page must fit into (shrink as needed).
+   */
+  private getCanvasFrameSize(): { w: number; h: number } {
+    this.syncLayoutMode();
+
+    let w = Math.floor(this.canvasCol.clientWidth);
+    if (w < 40) w = Math.floor(this.container.clientWidth);
+    if (w < 40) return { w: 0, h: 0 };
+
+    const side = this.layoutEl.classList.contains("pce-layout--side");
+    if (side && w >= this.container.clientWidth - 8) {
+      // Layout class applied but column not measured yet — estimate sidebar.
+      w = Math.max(40, Math.floor(this.container.clientWidth - 340 - 12));
+    }
+
+    // Canvas owns the frame: always use the full visible height under the
+    // column top. Stacked block panel sits below and must not shrink this.
+    const top = this.canvasCol.getBoundingClientRect().top;
+    const clipBottom = this.getVisibleClipBottom();
+    let h = Math.floor(clipBottom - (Number.isFinite(top) && top > 0 ? top : 0) - 8);
+    h = Math.max(160, Math.min(h, Math.floor(window.innerHeight * 0.85)));
+    return { w: Math.max(40, w), h };
+  }
+
+  private applyCanvasFrame(h: number): void {
+    this.root.style.setProperty("--pce-canvas-frame-h", `${h}px`);
+    this.wrapRef.style.height = `${h}px`;
+    this.wrapRef.style.maxHeight = `${h}px`;
+    this.wrapRef.style.overflow = "hidden";
+  }
+
+  private getPageAspect(): number {
+    if (this.renderInfo) {
+      return this.renderInfo.pdfWidth / Math.max(1, this.renderInfo.pdfHeight);
+    }
+    return 8.5 / 11;
+  }
+
+  /**
+   * Render width so the full page fits inside the wrap frame (width ∧ height).
+   */
+  private getTargetRenderWidth(): number {
+    const { w, h } = this.getCanvasFrameSize();
+    if (w < 40 || h < 40) return 0;
+
+    this.applyCanvasFrame(h);
+
+    const boxW = Math.max(40, w - 4);
+    const boxH = Math.max(40, h - 4);
+    const fitW = Math.floor(boxH * this.getPageAspect());
+    return Math.max(40, Math.min(boxW, fitW));
+  }
+
   private async renderCurrentPage(force = false): Promise<void> {
-    // Prefer laid-out width. If the Blocks panel is still hidden / not measured,
-    // wait for ResizeObserver instead of spinning RAF forever.
-    const measured = Math.floor(this.wrapRef.clientWidth);
-    if (measured < 40) {
+    const width = this.getTargetRenderWidth();
+    if (width < 40) {
       return;
     }
 
-    const width = Math.max(320, measured - 4);
     // Ignore tiny width jitter (scrollbar appearing/disappearing).
-    if (!force && this.lastRenderWidth > 0 && Math.abs(width - this.lastRenderWidth) < 12) {
+    if (!force && this.lastRenderWidth > 0 && Math.abs(width - this.lastRenderWidth) < 8) {
       this.syncBlockPanelHeight();
       return;
     }
@@ -413,13 +515,37 @@ export class PdfCanvasEditor {
     this.renderBlockPanel();
     this.drawOverlays();
     this.syncBlockPanelHeight();
+
+    // If aspect was guessed on the first pass, re-fit once bounds are known.
+    if (gen === this.renderGeneration) {
+      const refit = this.getTargetRenderWidth();
+      if (refit >= 40 && Math.abs(refit - width) >= 8) {
+        void this.renderCurrentPage(true);
+      }
+    }
   }
 
-  /** Match blocks column max-height to the loaded PDF canvas height. */
+  /**
+   * Panel follows the canvas — never the reverse.
+   * Side-by-side CSS uses height:0 / min-height:100% so cards cannot size the
+   * grid row; we only publish the canvas height for optional host chrome.
+   * Stacked: clear bounds — host `.blocks-body` scrolls.
+   */
   private syncBlockPanelHeight(): void {
-    const h = Math.round(this.wrapRef.getBoundingClientRect().height);
-    if (h > 0) {
-      this.root.style.setProperty("--pce-doc-height", `${h}px`);
+    const canvasH =
+      Math.round(this.wrapRef.clientHeight) ||
+      Math.round(this.wrapRef.getBoundingClientRect().height);
+    if (canvasH > 0) {
+      this.root.style.setProperty("--pce-doc-height", `${canvasH}px`);
+      this.root.style.setProperty("--pce-panel-max-h", `${canvasH}px`);
+    }
+
+    const side = this.layoutEl.classList.contains("pce-layout--side");
+    if (!side) {
+      this.root.style.removeProperty("--pce-panel-max-h");
+      this.blockPanel.style.maxHeight = "";
+      this.blockPanel.style.height = "";
+      this.blockPanel.style.minHeight = "";
     }
   }
 
@@ -1101,12 +1227,11 @@ export class PdfCanvasEditor {
       const tagColor = this.blockTagColor(block);
       el.style.borderColor = tagColor;
       el.style.color = tagColor;
-      el.title = `${tagLabel}: ${block.id}`;
 
       const label = document.createElement("span");
       label.className = "pce-block-label";
       label.style.background = tagColor;
-      label.title = tagLabel;
+      label.title = `${tagLabel}: ${block.id}`;
       label.append(document.createTextNode(tagLetter));
 
       const overlayRemove = document.createElement("button");
@@ -1121,7 +1246,9 @@ export class PdfCanvasEditor {
       label.append(overlayRemove);
       el.append(label);
 
-      el.addEventListener("click", () => {
+      // The overlay box is pointer-events: none so region drags can start
+      // anywhere on the page; selecting a block happens via its label chip.
+      label.addEventListener("click", () => {
         this.selectedId = block.id;
         this.drawOverlays();
         this.renderBlockPanel();
@@ -1153,17 +1280,22 @@ export class PdfCanvasEditor {
     processBar.append(processPageBtn);
     this.blockPanel.append(processBar);
 
+    const body = document.createElement("div");
+    body.className = "pce-blocks-body";
+
     const page = this.doc.pages[String(this.currentPage)];
     if (!page || page.order.length === 0) {
-      this.blockPanel.append(document.createTextNode("No blocks on this page — draw a rectangle to add one."));
+      body.append(document.createTextNode("No blocks on this page — draw a rectangle to add one."));
+      this.blockPanel.append(body);
       return;
     }
 
     for (const blockId of page.order) {
       const block = page.blocks[blockId];
       if (!block) continue;
-      this.blockPanel.append(this.createBlockCard(block));
+      body.append(this.createBlockCard(block));
     }
+    this.blockPanel.append(body);
   }
 
   private createBlockCard(block: PdfBlock): HTMLElement {
@@ -1267,14 +1399,37 @@ export class PdfCanvasEditor {
       ocrArea.placeholder = "Parsed text from this region (editable)";
       ocrArea.value = block.ocrText ?? "";
       ocrArea.addEventListener("click", (e) => e.stopPropagation());
+
+      // Live preview (same as text blocks) so \ce{…} / math edits render here too.
+      const ocrPreview = document.createElement("div");
+      ocrPreview.className = "pce-formula-preview";
+      const ocrPreviewLabel = document.createElement("span");
+      ocrPreviewLabel.className = "pce-formula-preview-label";
+      ocrPreviewLabel.textContent = "Preview";
+      const ocrPreviewBody = document.createElement("div");
+      ocrPreviewBody.className = "pce-formula-render";
+      ocrPreview.append(ocrPreviewLabel, ocrPreviewBody);
+
+      const refreshOcrPreview = (content: string) => {
+        const show = contentHasChemistryMarkup(content);
+        ocrPreview.hidden = !show;
+        if (!show) {
+          ocrPreviewBody.innerHTML = "";
+          return;
+        }
+        mountFormulaPreview(ocrPreviewBody, content, { displayMode: false });
+      };
+
       ocrArea.addEventListener("input", () => {
         const ocrText = ocrArea.value;
         this.patchBlock(block.id, {
           ocrText,
           searchPatternInImage: extractSearchTokensFromText(ocrText),
         });
+        refreshOcrPreview(ocrText);
       });
-      card.append(ocrLabel, ocrArea);
+      card.append(ocrLabel, ocrArea, ocrPreview);
+      refreshOcrPreview(ocrArea.value);
 
       const tokens = block.searchPatternInImage ?? [];
       if (tokens.length > 0) {

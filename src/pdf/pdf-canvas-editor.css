@@ -35,33 +35,43 @@
   color: var(--muted);
 }
 
+/* Canvas + blocks: stacked by default. Side-by-side is toggled via
+   `.pce-layout--side` from JS (host container width — not viewport). */
 .pce-layout {
   display: grid;
-  grid-template-columns: 1fr;
+  grid-template-columns: minmax(0, 1fr);
   gap: 0.75rem;
+  align-items: start;
+}
+
+/* Canvas keeps the remaining width; panel is a fixed sidebar. */
+.pce-layout--side {
+  grid-template-columns: minmax(0, 1fr) minmax(280px, 340px);
 }
 
 .pce-canvas-col {
   min-width: 0;
-}
-
-/* Stack canvas + blocks until there is room for ≥600px PDF beside the panel */
-@media (min-width: 1024px) {
-  .pce-layout {
-    grid-template-columns: minmax(600px, 1fr) minmax(280px, 340px);
-    align-items: start;
-  }
-
-  /* Height matched to PDF canvas via --pce-doc-height (set in PdfCanvasEditor). */
-  .pce-block-panel {
-    max-height: var(--pce-doc-height, 110vh);
-    overflow: auto;
-  }
+  width: 100%;
+  /* Canvas column sizes itself from the wrap — never shrink for the panel. */
+  flex-shrink: 0;
+  align-self: start;
 }
 
 .pce-canvas-wrap {
   position: relative;
+  box-sizing: border-box;
   width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  /* Explicit frame height from JS (--pce-canvas-frame-h) — page always fits inside. */
+  height: var(--pce-canvas-frame-h, 70dvh);
+  max-height: var(--pce-canvas-frame-h, 70dvh);
+  /* Never participate in flex shrink when a host puts this in a flex column. */
+  flex: 0 0 auto;
+  overflow: hidden;
+  display: flex;
+  justify-content: center;
+  align-items: center;
   border: 1.5px solid var(--border);
   border-radius: 10px;
   background: color-mix(in srgb, var(--bg) 40%, #888);
@@ -71,12 +81,57 @@
 
 .pce-page-img {
   display: block;
-  width: 100%;
+  /* Shrink to the wrap frame on both axes; never crop. */
+  max-width: 100%;
+  max-height: 100%;
+  width: auto;
   height: auto;
+  object-fit: contain;
+  object-position: center;
   border-radius: 8px;
   user-select: none;
   pointer-events: none;
   transition: filter 0.2s;
+}
+
+/*
+ * Block panel is a sibling only: beside (side) or below (stacked).
+ * It must never contribute size that compresses the canvas column.
+ */
+.pce-block-panel {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  /* Stacked (default): natural height — host scrolls. */
+  overflow: visible;
+}
+
+/* Side-by-side: fill the row height set by the canvas; cards scroll inside. */
+.pce-layout--side .pce-block-panel {
+  /* Zero max-content height so the grid row is sized by the canvas column. */
+  height: 0;
+  min-height: 100%;
+  max-height: var(--pce-panel-max-h, var(--pce-doc-height));
+  overflow: hidden;
+}
+
+.pce-blocks-body {
+  flex: 0 0 auto;
+  overflow: visible;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.pce-layout--side .pce-blocks-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  -webkit-overflow-scrolling: touch;
 }
 
 .pce-overlay-layer {
@@ -90,8 +145,10 @@
   border: 2px solid;
   border-radius: 3px;
   background: color-mix(in srgb, currentColor 8%, transparent);
-  pointer-events: auto;
-  cursor: pointer;
+  /* Visual only — the draw overlay below must receive pointer events so a
+     new region can be dragged anywhere, including over tagged blocks.
+     Clicks to select a block go through the label chip. */
+  pointer-events: none;
   z-index: 15;
 }
 
@@ -380,7 +437,9 @@
   justify-content: center;
   gap: 2px;
   white-space: nowrap;
+  /* Re-enable events on the chip while the parent overlay stays click-through */
   pointer-events: auto;
+  cursor: pointer;
   z-index: 1;
 }
 
@@ -406,24 +465,11 @@
   background: rgba(0, 0, 0, 0.55);
 }
 
-.pce-block-panel {
-  display: flex;
-  flex-direction: column;
-  gap: 0.5rem;
-  min-height: 0;
-  /* Stacked / narrow layout only — desktop override is in the 1024px media query */
-  max-height: 80vh;
-  overflow: auto;
-}
-
 .pce-process-page-bar {
   display: flex;
   justify-content: flex-end;
   align-items: center;
   flex-shrink: 0;
-  position: sticky;
-  top: 0;
-  z-index: 1;
   background: var(--panel);
   padding: 0.15rem 0 0.35rem;
 }

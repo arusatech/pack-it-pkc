@@ -215,24 +215,37 @@ type CeSpan = {
   full: string;
 };
 
-/** Locate every \\ce{…} / $\\ce{…}$ span with brace matching. */
+/** Locate every \\ce{…} / $\\ce{…}$ / $$\\ce{…}$$ span with brace matching. */
 function findCeSpans(text: string): CeSpan[] {
   const spans: CeSpan[] = [];
   let i = 0;
   while (i < text.length) {
-    const dollar = text.indexOf("$\\ce{", i);
+    const display = text.indexOf("$$\\ce{", i);
+    const inline = text.indexOf("$\\ce{", i);
     const bare = text.indexOf("\\ce{", i);
-    let start = -1;
-    let withDollar = false;
-    if (dollar >= 0 && (bare < 0 || dollar <= bare)) {
-      start = dollar;
-      withDollar = true;
-    } else if (bare >= 0) {
-      start = bare;
-    }
-    if (start < 0) break;
 
-    const ceStart = withDollar ? start + 1 : start;
+    type Wrap = "display" | "inline" | "none";
+    const candidates: Array<{ start: number; wrap: Wrap }> = [];
+
+    if (display >= 0) candidates.push({ start: display, wrap: "display" });
+    if (inline >= 0) {
+      // `$$\ce{` also matches `$\\ce{` at the second `$` — treat as display from the first `$`.
+      if (inline > 0 && text[inline - 1] === "$") {
+        candidates.push({ start: inline - 1, wrap: "display" });
+      } else {
+        candidates.push({ start: inline, wrap: "inline" });
+      }
+    }
+    if (bare >= 0 && !(bare > 0 && text[bare - 1] === "$")) {
+      candidates.push({ start: bare, wrap: "none" });
+    }
+
+    if (candidates.length === 0) break;
+    candidates.sort((a, b) => a.start - b.start || (a.wrap === "display" ? -1 : 1));
+    const { start, wrap } = candidates[0]!;
+
+    const ceStart = text.indexOf("\\ce{", start);
+    if (ceStart < 0) break;
     const openBrace = ceStart + "\\ce{".length - 1;
     let depth = 0;
     let j = openBrace;
@@ -246,7 +259,13 @@ function findCeSpans(text: string): CeSpan[] {
     if (depth !== 0) break;
 
     let end = j + 1;
-    if (withDollar && text[end] === "$") end += 1;
+    if (wrap === "display") {
+      if (text.startsWith("$$", end)) end += 2;
+      else if (text[end] === "$") end += 1;
+    } else if (wrap === "inline" && text[end] === "$") {
+      end += 1;
+    }
+
     const full = text.slice(start, end);
     const inner = text.slice(openBrace + 1, j);
     spans.push({ start, end, inner, full });

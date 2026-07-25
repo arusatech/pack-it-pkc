@@ -30,6 +30,46 @@ describe("formula region prose vs chemistry", () => {
     expect(out).toMatch(/galvanic or a voltaic cell/);
   });
 
+  it("formula tag on galvanic prose keeps full text (not only Zn^2+)", () => {
+    const out = processTaggedFormulaText(galvanicProse);
+    expect(out.content).not.toBe("$\\ce{Zn^2+}$");
+    expect(out.content).not.toMatch(/^\\ce\{Zn/);
+    expect(out.content).toMatch(/galvanic or a voltaic cell/);
+    expect(out.content).toMatch(/electrical potential/);
+    expect(out.content).toMatch(/\\ce\{Zn/);
+    expect(out.content).toMatch(/\\ce\{Cu/);
+    expect(out.contentFormat === "mixed" || out.contentFormat === "plain").toBe(true);
+  });
+
+  it("formula tag on raw OCR prose (Zn2+ / Cu2+) keeps the sentence", () => {
+    const rawOcr =
+      "to electrical energy and has an electrical potential equal to 1.1 V when concentration of Zn2+ and Cu2+ ions is unity (1 mol dm–3)*. Such a device is called a galvanic or a voltaic cell.";
+    const out = processTaggedFormulaText(rawOcr);
+    expect(out.content).not.toBe("$\\ce{Zn^2+}$");
+    expect(out.content).toMatch(/electrical potential equal to 1\.1 V/);
+    expect(out.content).toMatch(/galvanic or a voltaic cell/);
+    expect(out.content).toContain("$\\ce{Zn^{2+}}$");
+    expect(out.content).toContain("$\\ce{Cu^{2+}}$");
+    expect(out.contentFormat).toBe("mixed");
+  });
+
+  it("force unwraps short pre-wrapped English (not isMostlyProse but not chemistry)", () => {
+    expect(isMostlyProse("Hello world")).toBe(false);
+    expect(isRealChemistryFormula("Hello world")).toBe(false);
+    const out = plainChemistryToMhchem("\\ce{Hello world}", { force: true });
+    expect(out.startsWith("\\ce{")).toBe(false);
+    expect(out).toMatch(/Hello world/);
+  });
+
+  it("force keeps a real pre-wrapped formula", () => {
+    expect(plainChemistryToMhchem("\\ce{H2O}", { force: true })).toBe("\\ce{H2O}");
+  });
+
+  it("counts species tokens as chemistry, not prose", () => {
+    expect(isMostlyProse("Redox cell: Zn(s) + Cu2+(aq) -> Zn2+(aq) + Cu(s)")).toBe(false);
+    expect(isMostlyProse("Zn(s) + Cu2+(aq) -> Zn2+(aq) + Cu(s)")).toBe(false);
+  });
+
   it("still wraps a real redox equation in \\ce{…}", () => {
     const rxn = "Zn(s) + Cu2+(aq) -> Zn2+(aq) + Cu(s)";
     expect(plainChemistryToMhchem(rxn)).toBe(

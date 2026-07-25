@@ -121,18 +121,25 @@ export function looksLikeChemistry(text: string): boolean {
   return false;
 }
 
+const CHEM_UNIT_WORD = /^(?:aq|mol|gas|solid|liquid|ion|ions|dm|vol|eq)$/;
+
+/**
+ * True for a plain English token. Species and labels such as `Zn(s)`,
+ * `Cu2+(aq)`, `H2O` or `ZnSO_{4}` must not be counted as prose.
+ */
+function isEnglishWordToken(raw: string): boolean {
+  if (/[0-9^_{}\\+]/.test(raw)) return false;
+  if (/\((?:aq|s|l|g)\)/i.test(raw)) return false;
+  const token = raw.replace(/^[^A-Za-z]+/, "").replace(/[^A-Za-z]+$/, "");
+  if (!/^[A-Za-z]{3,}$/.test(token)) return false;
+  return !CHEM_UNIT_WORD.test(token.toLowerCase());
+}
+
 /** True when the string is mostly English prose, not a formula. */
 export function isMostlyProse(text: string): boolean {
   const t = text.trim();
   if (!t) return false;
-  const words = t.split(/\s+/).filter((w) => /^[A-Za-z]{2,}$/.test(w.replace(/[^A-Za-z]/g, "")));
-  const english = words.filter((w) => {
-    const w2 = w.toLowerCase();
-    return (
-      w2.length >= 3 &&
-      !/^(aq|mol|gas|solid|liquid|ion|ions|dm|vol|eq)$/.test(w2)
-    );
-  });
+  const english = t.split(/\s+/).filter(isEnglishWordToken);
   if (english.length >= 5) return true;
   if (english.length >= 3 && t.length > 60) return true;
   // Common prose starters wrongly wrapped as chemistry
@@ -196,15 +203,15 @@ export function isLowConfidenceNormalization(plain: string, mhchem: string): boo
 
 export type ChemistryNormalizeOptions = {
   /**
-   * User tagged Formula — prefer a single \\ce{…} result.
-   * Extracts reaction / formula spans when OCR also grabbed surrounding words.
+   * User tagged Formula — prefer \\ce{…} for compact chemistry OCR.
+   * Long prose selections keep full text with inline chemistry wraps.
    */
   force?: boolean;
 };
 
 /** Convert one chemistry line to \\ce{…} (no $ delimiters).
  *  Without `force`, never wraps English prose — use normalizeChemistryInText.
- *  With `force` (formula tag), always produce \\ce{…} around the best chem span.
+ *  With `force` (formula tag): compact chem → \\ce{…}; prose → full text + inline wraps.
  */
 export function plainChemistryToMhchem(
   plain: string,
@@ -248,14 +255,17 @@ function tidyCeForceInner(inner: string): string {
 }
 
 /**
- * Formula-tag path: always return \\ce{…}.
- * Prefer extracting a reaction / compact formula when OCR mixed in labels.
+ * Formula-tag path: compact chemistry → \\ce{…}; prose regions keep full text
+ * with ions/reactions wrapped inline (do not collapse to a single ion).
  */
 function forceTaggedFormulaToMhchem(plain: string): string {
   let s = plain.trim();
   if (s.startsWith("\\ce{") && s.endsWith("}")) {
     const inner = s.slice(4, -1);
-    if (isRealChemistryFormula(inner) || !isMostlyProse(inner)) {
+    // Only keep a pre-wrapped \\ce{…} when the body is a real formula.
+    // Short English ("Hello world") is not isMostlyProse but must still unwrap
+    // and go through inline chemistry handling — not stay as a single \\ce{…}.
+    if (isRealChemistryFormula(inner)) {
       return `\\ce{${tidyCeForceInner(inner)}}`;
     }
     s = inner;
@@ -266,18 +276,27 @@ function forceTaggedFormulaToMhchem(plain: string): string {
   s = normalizeIonCharges(s);
   s = spaceReactionPlusOperators(s);
 
+  // User boxed a paragraph that only mentions chemistry — keep the region.
+  if (isMostlyProse(s)) {
+    return normalizeChemistryInText(s);
+  }
+
   const span = extractPrimaryChemistrySpan(s);
   if (span) {
+    const words = s.split(/\s+/).filter(Boolean).length;
+    // Short label + reaction ("Redox: Zn + …") → extract the formula.
+    // Long mixed OCR with a tiny ion → keep prose, wrap spans inline.
+    if (words > 10 && span.length < s.length * 0.45) {
+      return normalizeChemistryInText(s);
+    }
     return `\\ce{${tidyCeForceInner(span)}}`;
   }
 
-  // Whole region is a compact formula (user boxed only the formula).
-  if (!isMostlyProse(s) || isRealChemistryFormula(s) || looksLikeChemistry(s)) {
+  if (isRealChemistryFormula(s) || looksLikeChemistry(s)) {
     return `\\ce{${tidyCeForceInner(s)}}`;
   }
 
-  // Still force a wrap on the cleaned string so editors always see \\ce{…}.
-  return `\\ce{${tidyCeForceInner(s)}}`;
+  return normalizeChemistryInText(s);
 }
 
 /**
