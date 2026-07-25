@@ -31,6 +31,13 @@ describe("createChessStudyPkc", () => {
     expect(loaded.games[0]?.module?.documentHtml).toContain("__PKC_CHESS__");
     const playable = resolvePlayableGameHtml(loaded.games[0]!);
     expect(playable).toContain('id="board"');
+    expect(playable).toContain('aria-label="New game"');
+    expect(playable).toContain('aria-label="Undo"');
+    expect(playable).toContain('aria-label="Flip board"');
+    expect(playable).toContain('aria-label="Castle kingside"');
+    expect(playable).toContain('aria-label="Castle queenside"');
+    expect(playable).toContain('aria-label="Close"');
+    expect(playable).not.toContain(">New game</button>");
     // chess.js declares `class Chess`; load it in an inner IIFE to avoid redeclare.
     expect(playable).toContain("return module.exports.Chess");
     expect(playable).not.toContain("var Chess = module.exports.Chess");

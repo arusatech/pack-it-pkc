@@ -1,7 +1,7 @@
 import { CHESS_JS_CJS } from "./chess-js-embed.js";
 import type { StudyGameDifficulty, StudyGamePlayer } from "../../study-types.js";
 
-export const CHESS_PLAYER_VERSION = 1 as const;
+export const CHESS_PLAYER_VERSION = 3 as const;
 
 export type ChessPlayerConfig = {
   title?: string;
@@ -48,35 +48,83 @@ body {
 }
 .toolbar {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
-  gap: 8px 10px;
-  padding: 10px 12px;
+  gap: 8px;
+  min-width: 0;
+  padding: 7px 8px;
   border-bottom: 1px solid var(--border);
   background: var(--panel);
   flex-shrink: 0;
+  overflow: hidden;
 }
-.title { font-weight: 650; font-size: 0.95rem; }
-.status { font-size: 0.78rem; color: var(--muted); flex: 1; min-width: 120px; }
-.actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.title { flex: 0 0 auto; font-weight: 650; font-size: 0.9rem; }
+.status {
+  flex: 1 1 auto;
+  min-width: 60px;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 0.76rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.actions {
+  display: flex;
+  flex: 0 0 auto;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 4px;
+}
 .btn, select {
   font: inherit;
   font-size: 0.78rem;
   color: var(--text);
   background: var(--bg);
   border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 6px 10px;
+  border-radius: 7px;
   cursor: pointer;
+}
+.btn {
+  display: inline-grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 5px;
+}
+.btn svg, .diff svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.8;
+  pointer-events: none;
 }
 .btn:disabled { opacity: 0.45; cursor: default; }
 .btn:hover:not(:disabled) { border-color: var(--accent); }
 label.diff {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 3px;
+  height: 30px;
+  padding-left: 6px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--bg);
   font-size: 0.72rem;
   color: var(--muted);
+}
+label.diff:focus-within { border-color: var(--accent); }
+label.diff select {
+  width: 34px;
+  height: 28px;
+  padding: 0 2px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  text-align: center;
+  outline: none;
 }
 .board-wrap {
   flex: 1;
@@ -382,7 +430,8 @@ const PLAYER_APP_JS = `
       cell.addEventListener("click", function () { onSquareClick(sq); });
       boardEl.appendChild(cell);
     }
-    undoBtn.disabled = thinking || chess.history().length === 0;
+    undoBtn.disabled = thinking || difficulty >= 4 || chess.history().length === 0;
+    undoBtn.title = difficulty >= 4 ? "Undo unavailable on difficulty 4–5" : "Undo";
     syncCastleButtons();
     updateStatus();
   }
@@ -479,7 +528,7 @@ const PLAYER_APP_JS = `
 
   newBtn.addEventListener("click", reset);
   undoBtn.addEventListener("click", function () {
-    if (thinking) return;
+    if (thinking || difficulty >= 4) return;
     chess.undo();
     if (chess.turn() !== playerColor && chess.history().length > 0) chess.undo();
     const hist = chess.history({ verbose: true });
@@ -508,6 +557,7 @@ const PLAYER_APP_JS = `
     if (n >= 1 && n <= 5) {
       difficulty = n;
       updateStatus("Difficulty " + difficulty);
+      render();
     }
   });
   closeBtn.addEventListener("click", function () {
@@ -546,21 +596,34 @@ export function buildChessCartridgeHtml(config: ChessPlayerConfig = {}): string 
     <span class="title" id="title">Chess</span>
     <span class="status" id="status">White to move</span>
     <div class="actions">
-      <label class="diff">Difficulty
+      <label class="diff" title="Difficulty">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 15a8 8 0 0 1 16 0" /><path d="m12 15 4-5" /><path d="M6.3 10.5 4.8 9.6M17.7 10.5l1.5-.9M12 7V5" /></svg>
         <select id="difficulty" aria-label="Chess difficulty">
-          <option value="1">1 · Easy</option>
+          <option value="1" title="Easy">1</option>
           <option value="2">2</option>
-          <option value="3" selected>3 · Medium</option>
+          <option value="3" selected title="Medium">3</option>
           <option value="4">4</option>
-          <option value="5">5 · Hard</option>
+          <option value="5" title="Hard">5</option>
         </select>
       </label>
-      <button type="button" class="btn" id="new">New game</button>
-      <button type="button" class="btn" id="undo">Undo</button>
-      <button type="button" class="btn" id="flip">Flip</button>
-      <button type="button" class="btn" id="castle-k" disabled title="Castle kingside (O-O)">O-O</button>
-      <button type="button" class="btn" id="castle-q" disabled title="Castle queenside (O-O-O)">O-O-O</button>
-      <button type="button" class="btn" id="close">Close</button>
+      <button type="button" class="btn" id="new" aria-label="New game" title="New game">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
+      </button>
+      <button type="button" class="btn" id="undo" aria-label="Undo" title="Undo">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 7-5 5 5 5" /><path d="M4 12h9a6 6 0 0 1 6 6" /></svg>
+      </button>
+      <button type="button" class="btn" id="flip" aria-label="Flip board" title="Flip board">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7h11l-3-3M17 17H6l3 3" /><path d="M18 7v4M6 17v-4" /></svg>
+      </button>
+      <button type="button" class="btn" id="castle-k" disabled aria-label="Castle kingside" title="Castle kingside (O-O)">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 18h14M7 18v-7h10v7M8 11V6h2v2h4V6h2v5" /><path d="m13 4 3-2 3 2" /></svg>
+      </button>
+      <button type="button" class="btn" id="castle-q" disabled aria-label="Castle queenside" title="Castle queenside (O-O-O)">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 18h14M7 18v-7h10v7M8 11V6h2v2h4V6h2v5" /><path d="m11 4-3-2-3 2" /></svg>
+      </button>
+      <button type="button" class="btn" id="close" aria-label="Close" title="Close">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg>
+      </button>
     </div>
   </header>
   <div class="board-wrap">

@@ -1,7 +1,7 @@
 import { STUDY_GAME_MODULE_VERSION } from "../assemble-game.js";
 import type { StudyGameModule } from "../../study-types.js";
 
-export const SUDOKU_VERSION = 1 as const;
+export const SUDOKU_VERSION = 3 as const;
 
 export type SudokuDifficulty = "easy" | "medium" | "hard";
 
@@ -43,30 +43,62 @@ html, body {
 body { display: flex; flex-direction: column; min-height: 100%; }
 .toolbar {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
-  gap: 8px 10px;
-  padding: 10px 12px;
+  gap: 8px;
+  min-width: 0;
+  padding: 7px 8px;
   border-bottom: 1px solid var(--border);
   background: var(--panel);
   flex-shrink: 0;
+  overflow: hidden;
 }
-.title { font-weight: 650; font-size: 0.95rem; }
-.status { font-size: 0.78rem; color: var(--muted); flex: 1; min-width: 120px; }
-.actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.title { flex: 0 0 auto; font-weight: 650; font-size: 0.9rem; }
+.status {
+  flex: 1 1 auto;
+  min-width: 60px;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 0.76rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.actions {
+  display: flex;
+  flex: 0 0 auto;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 4px;
+}
 .btn {
   font: inherit;
   font-size: 0.78rem;
   color: var(--text);
   background: var(--bg);
   border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 6px 10px;
+  border-radius: 7px;
   cursor: pointer;
 }
 .btn:disabled { opacity: 0.45; cursor: default; }
 .btn:hover:not(:disabled) { border-color: var(--accent); }
 .btn.active { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 22%, var(--bg)); }
+.btn.icon {
+  display: inline-grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 5px;
+}
+.btn.icon svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.8;
+  pointer-events: none;
+}
 .play-area {
   flex: 1;
   display: flex;
@@ -109,11 +141,17 @@ body { display: flex; flex-direction: column; min-height: 100%; }
 .cell:nth-child(n+46):nth-child(-n+54) { border-bottom-width: 2px; border-bottom-color: color-mix(in srgb, var(--text) 55%, var(--border)); }
 .pad {
   display: flex;
-  flex-wrap: wrap;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+.pad-row {
+  display: flex;
+  flex-wrap: nowrap;
   justify-content: center;
   gap: 6px;
-  max-width: calc(var(--cell) * 9 + 16px);
 }
+.pad-gap { width: calc(var(--cell) * 0.95); flex: 0 0 auto; }
 .pad .btn { min-width: calc(var(--cell) * 0.95); padding: 8px 0; font-size: 0.95rem; font-weight: 650; }
 .banner {
   position: fixed;
@@ -139,11 +177,21 @@ const SUDOKU_HTML = `
   <span class="title" id="title">Sudoku</span>
   <span class="status" id="status"></span>
   <div class="actions">
-    <button type="button" class="btn" id="undo">Undo</button>
-    <button type="button" class="btn" id="check">Check</button>
-    <button type="button" class="btn" id="restart">Restart</button>
-    <button type="button" class="btn" id="next">New puzzle</button>
-    <button type="button" class="btn" id="close">Close</button>
+    <button type="button" class="btn icon" id="undo" aria-label="Undo" title="Undo">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 7-5 5 5 5" /><path d="M4 12h9a6 6 0 0 1 6 6" /></svg>
+    </button>
+    <button type="button" class="btn icon" id="check" aria-label="Check conflicts" title="Check conflicts">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 13 4 4L19 7" /></svg>
+    </button>
+    <button type="button" class="btn icon" id="restart" aria-label="Restart puzzle" title="Restart puzzle">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.3-5.7" /><path d="M4 4v4h4" /></svg>
+    </button>
+    <button type="button" class="btn icon" id="next" aria-label="New puzzle" title="New puzzle">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
+    </button>
+    <button type="button" class="btn icon" id="close" aria-label="Close" title="Close">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg>
+    </button>
   </div>
 </header>
 <div class="play-area">
@@ -429,23 +477,44 @@ const SUDOKU_JS = `
     render();
   }
 
-  // Number pad 1–9 + clear
-  for (var n = 1; n <= 9; n++) {
-    (function (num) {
-      var b = document.createElement("button");
-      b.type = "button";
-      b.className = "btn";
-      b.textContent = String(num);
-      b.addEventListener("click", function () { place(num); });
-      padEl.appendChild(b);
-    })(n);
+  // Number pad: "1 2 3 _ clear _ 7 8 9" on top, "4 5 6" centered below
+  function numberBtn(num) {
+    var b = document.createElement("button");
+    b.type = "button";
+    b.className = "btn";
+    b.textContent = String(num);
+    b.addEventListener("click", function () { place(num); });
+    return b;
   }
+  function padGap() {
+    var s = document.createElement("span");
+    s.className = "pad-gap";
+    s.setAttribute("aria-hidden", "true");
+    return s;
+  }
+  function padRow(items) {
+    var row = document.createElement("div");
+    row.className = "pad-row";
+    for (var i = 0; i < items.length; i++) row.appendChild(items[i]);
+    padEl.appendChild(row);
+  }
+
   var clearBtn = document.createElement("button");
   clearBtn.type = "button";
   clearBtn.className = "btn";
-  clearBtn.textContent = "Clear";
+  clearBtn.setAttribute("aria-label", "Clear cell");
+  clearBtn.title = "Clear cell";
+  clearBtn.innerHTML =
+    '<svg viewBox="0 0 24 24" aria-hidden="true" style="width:16px;height:16px;fill:none;stroke:currentColor;stroke-linecap:round;stroke-linejoin:round;stroke-width:1.8;pointer-events:none;vertical-align:-3px">' +
+    '<path d="m13 4 7 7-8 8H8l-5-5 10-10Z" /><path d="M9 8l7 7" /></svg>';
   clearBtn.addEventListener("click", clearCell);
-  padEl.appendChild(clearBtn);
+
+  padRow([
+    numberBtn(1), numberBtn(2), numberBtn(3),
+    padGap(), clearBtn, padGap(),
+    numberBtn(7), numberBtn(8), numberBtn(9),
+  ]);
+  padRow([numberBtn(4), numberBtn(5), numberBtn(6)]);
 
   undoBtn.addEventListener("click", function () {
     var last = history.pop();

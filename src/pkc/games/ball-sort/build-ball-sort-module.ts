@@ -1,7 +1,7 @@
 import { STUDY_GAME_MODULE_VERSION } from "../assemble-game.js";
 import type { StudyGameModule } from "../../study-types.js";
 
-export const BALL_SORT_VERSION = 1 as const;
+export const BALL_SORT_VERSION = 2 as const;
 
 export type BallSortConfig = {
   /** Starting level (1-based). Default 1. */
@@ -23,12 +23,15 @@ const BALL_SORT_CSS = `
   --muted: #9aa3b5;
   --border: #2c3344;
   --accent: #5b8def;
-  --tube-w: 52px;
-  --ball: 40px;
+  --tube-w: clamp(28px, 7.2vw, 38px);
+  --ball: clamp(22px, 5.6vw, 30px);
   font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
 }
 @media (max-width: 480px) {
-  :root { --tube-w: 44px; --ball: 34px; }
+  :root {
+    --tube-w: clamp(24px, 8vw, 32px);
+    --ball: clamp(18px, 6.2vw, 26px);
+  }
 }
 * { box-sizing: border-box; }
 html, body {
@@ -41,66 +44,103 @@ html, body {
 body { display: flex; flex-direction: column; min-height: 100%; }
 .toolbar {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
-  gap: 8px 10px;
-  padding: 10px 12px;
+  gap: 8px;
+  min-width: 0;
+  padding: 7px 8px;
   border-bottom: 1px solid var(--border);
   background: var(--panel);
   flex-shrink: 0;
+  overflow: hidden;
 }
-.title { font-weight: 650; font-size: 0.95rem; }
-.status { font-size: 0.78rem; color: var(--muted); flex: 1; min-width: 120px; }
-.actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.title { flex: 0 0 auto; font-weight: 650; font-size: 0.9rem; }
+.status {
+  flex: 1 1 auto;
+  min-width: 60px;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 0.76rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.actions {
+  display: flex;
+  flex: 0 0 auto;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 4px;
+}
 .btn {
   font: inherit;
   font-size: 0.78rem;
   color: var(--text);
   background: var(--bg);
   border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 6px 10px;
+  border-radius: 7px;
   cursor: pointer;
 }
 .btn:disabled { opacity: 0.45; cursor: default; }
 .btn:hover:not(:disabled) { border-color: var(--accent); }
+.btn.icon {
+  display: inline-grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 5px;
+}
+.btn.icon svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.8;
+  pointer-events: none;
+}
 .play-area {
   flex: 1;
+  min-width: 0;
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 16px;
+  padding: 10px 6px;
+  overflow-x: auto;
 }
 .tubes {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   justify-content: center;
   align-items: flex-end;
-  gap: 14px 12px;
-  max-width: 560px;
+  gap: 6px;
+  width: max-content;
+  max-width: none;
+  margin: 0 auto;
 }
 .tube {
   display: flex;
   flex-direction: column-reverse;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
   width: var(--tube-w);
-  padding: 6px 4px 8px;
+  flex: 0 0 auto;
+  padding: 4px 3px 6px;
   border: 2px solid var(--border);
   border-top: none;
-  border-radius: 0 0 24px 24px;
+  border-radius: 0 0 18px 18px;
   background: color-mix(in srgb, var(--panel) 70%, transparent);
   cursor: pointer;
   transition: border-color 120ms ease, transform 120ms ease;
 }
-.tube.selected { border-color: var(--accent); transform: translateY(-6px); }
+.tube.selected { border-color: var(--accent); transform: translateY(-4px); }
 .tube.win-glow { border-color: #46c46e; }
 .ball {
   width: var(--ball);
   height: var(--ball);
   border-radius: 50%;
   flex-shrink: 0;
-  box-shadow: inset 0 6px 10px rgba(255,255,255,.35), inset 0 -6px 10px rgba(0,0,0,.35), 0 1px 2px rgba(0,0,0,.4);
+  box-shadow: inset 0 4px 8px rgba(255,255,255,.35), inset 0 -4px 8px rgba(0,0,0,.35), 0 1px 2px rgba(0,0,0,.4);
 }
 .slot {
   width: var(--ball);
@@ -131,10 +171,18 @@ const BALL_SORT_HTML = `
   <span class="title" id="title">Ball Sort</span>
   <span class="status" id="status"></span>
   <div class="actions">
-    <button type="button" class="btn" id="undo">Undo</button>
-    <button type="button" class="btn" id="restart">Restart</button>
-    <button type="button" class="btn" id="next" hidden>Next level</button>
-    <button type="button" class="btn" id="close">Close</button>
+    <button type="button" class="btn icon" id="undo" aria-label="Undo" title="Undo">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 7-5 5 5 5" /><path d="M4 12h9a6 6 0 0 1 6 6" /></svg>
+    </button>
+    <button type="button" class="btn icon" id="restart" aria-label="Restart level" title="Restart level">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.3-5.7" /><path d="M4 4v4h4" /></svg>
+    </button>
+    <button type="button" class="btn icon" id="next" hidden aria-label="Next level" title="Next level">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14" /><path d="m13 6 6 6-6 6" /></svg>
+    </button>
+    <button type="button" class="btn icon" id="close" aria-label="Close" title="Close">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg>
+    </button>
   </div>
 </header>
 <div class="play-area">
