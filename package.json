@@ -1,6 +1,6 @@
 {
   "name": "@annadata/pack-it-pkc",
-  "version": "1.2.0",
+  "version": "1.2.3",
   "description": "Convert documents to Study PKC: MuPDF chunking → BGE-micro → USearch → SmolLM2",
   "type": "module",
   "main": "./dist/index.cjs",

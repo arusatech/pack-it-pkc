@@ -1,7 +1,7 @@
 import { STUDY_GAME_MODULE_VERSION } from "../assemble-game.js";
 import type { StudyGameModule } from "../../study-types.js";
 
-export const SUDOKU_VERSION = 3 as const;
+export const SUDOKU_VERSION = 4 as const;
 
 export type SudokuDifficulty = "easy" | "medium" | "hard";
 
@@ -186,8 +186,8 @@ const SUDOKU_HTML = `
     <button type="button" class="btn icon" id="restart" aria-label="Restart puzzle" title="Restart puzzle">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.3-5.7" /><path d="M4 4v4h4" /></svg>
     </button>
-    <button type="button" class="btn icon" id="next" aria-label="New puzzle" title="New puzzle">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
+    <button type="button" class="btn icon" id="next" aria-label="Next puzzle" title="Next puzzle">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14" /><path d="m13 6 6 6-6 6" /></svg>
     </button>
     <button type="button" class="btn icon" id="close" aria-label="Close" title="Close">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg>
