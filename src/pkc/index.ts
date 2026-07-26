@@ -3,12 +3,19 @@ export {
   unpackPkc,
   packPkcJson,
   unpackPkcJson,
+  packPkcV2,
+  unpackPkcV2,
   packIt,
+  isPkcMagic,
+  isPkcMagicV1,
+  isPkcMagicV2,
   PKC_MAGIC,
+  PKC_MAGIC_V2,
   PKC_VERSION,
   type PkcDocument,
   type PackOptions,
   type PackAndConvertOptions,
+  type PkcBinaryAsset,
 } from "./pack.js";
 
 export {
@@ -16,6 +23,7 @@ export {
   type StudyBlockKind,
   type StudyBBox,
   type StudyBlock,
+  type StudyAsset,
   type RagChunk,
   type FlashCard,
   type Mcq,
@@ -32,6 +40,23 @@ export {
   type PkcStudyStats,
   type PkcStudyDocument,
 } from "./study-types.js";
+
+export {
+  PKC_ASSET_SCHEME,
+  isPkcAssetRef,
+  pkcAssetRef,
+  parsePkcAssetRef,
+  parseDataUrl,
+  assetToDataUrl,
+  assetToObjectUrl,
+  findStudyAsset,
+  resolveBlockImageSrc,
+  hashBytesHex,
+  registerDataUrlAsset,
+  rewriteMarkdownDataUrls,
+  hydrateMarkdownAssetRefs,
+  type StudyAssetMeta,
+} from "./study-assets.js";
 
 export { packStudyPkc, unpackStudyPkc } from "./pack-study.js";
 export {
@@ -83,6 +108,19 @@ export {
   type SudokuConfig,
   type SudokuDifficulty,
 } from "./games/sudoku/build-sudoku-module.js";
+export {
+  createTicTacToeStudyDocument,
+  createTicTacToeStudyPkc,
+  type CreateTicTacToeStudyPkcOptions,
+} from "./create-tic-tac-toe-pkc.js";
+export {
+  buildTicTacToeModule,
+  TIC_TAC_TOE_VERSION,
+  type TicTacToeConfig,
+  type TicTacToeMode,
+  type TicTacToeMark,
+  type TicTacToeDifficulty,
+} from "./games/tic-tac-toe/build-tic-tac-toe-module.js";
 export {
   buildChessCartridgeHtml,
   buildChessGamePlayer,
@@ -146,6 +184,11 @@ export {
   retrieveStudyContext,
   collectStudySearchChunks,
   clearStudyVectorIndexCache,
+  ensureStudyChunkEmbeddings,
+  fingerprintStudyCorpus,
+  studyEmbeddingCacheKey,
+  getDefaultStudyEmbeddingCache,
+  clearDefaultStudyEmbeddingCache,
   resolveStudyChatImages,
   studyBm25,
   StudyBm25Index,
@@ -166,6 +209,8 @@ export {
   type StudyRetrieveResult,
   type StudyRetrieveMode,
   type RetrieveStudyContextOptions,
+  type StudyEmbeddingCache,
+  type StudyChunkEmbeddingRecord,
   type StudyChatImage,
   type RankedChunk,
   type Bm25Hit,

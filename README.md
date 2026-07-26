@@ -51,17 +51,28 @@ const pkc = packToPkc(result.markdown, { title: result.title, source: "doc.pdf" 
 
 `convertLocal("/path")` is **Node-only**. In browser/Capacitor use `convertBytes` / `convert(Uint8Array)`.
 
-### Study PKC (RAG + flash + MCQ)
+### Study PKC v3 (RAG + flash + MCQ + binary assets)
 
 ```typescript
-import { generateStudyPkc } from "@annadata/pack-it-pkc";
+import { generateStudyPkc, unpackStudyPkc, answerStudyQuestion } from "@annadata/pack-it-pkc";
 
 const { document, pkc, warnings } = await generateStudyPkc(pdfBlocks, {
   llmProvider: llm,
   onProgress: console.log,
 });
-// document.chunks[].embedding, flashCards, mcqs — empty/partial when models missing
+// Study v3: text chunks + binary image assets (no packed embeddings).
+// Host runs BGE lazily at chat time (optional durable StudyEmbeddingCache).
+
+const loaded = unpackStudyPkc(pkc); // container PKC\x02
+await answerStudyQuestion({
+  doc: loaded,
+  query: "…",
+  provider: llm,
+  embeddingCache, // e.g. IndexedDB Float32 cache in the PKC app
+});
 ```
+
+**Breaking vs ≤1.2.x:** Study schema is **v3**; packs use container **`PKC\x02`** with raw assets. Legacy Study v2 packs are not readable — re-generate.
 
 ### PDF canvas editor
 

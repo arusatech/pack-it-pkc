@@ -100,19 +100,23 @@ describe("Study PKC", () => {
       chunks: [],
       flashCards: [],
       mcqs: [],
-      models: { embedding: null, chat: null },
+      assets: [],
+      games: [],
+      models: { chat: null },
       stats: {
         blockCount: 0,
         chunkCount: 0,
-        embeddedChunkCount: 0,
+        assetCount: 0,
         flashCardCount: 0,
         mcqCount: 0,
+        gameCount: 0,
       },
     };
     const bytes = packStudyPkc(doc);
     const out = unpackStudyPkc(bytes);
     expect(out.version).toBe(PKC_STUDY_VERSION);
     expect(out.markdown).toBe("# Hi");
+    expect(bytes[3]).toBe(0x02);
   });
 });
 

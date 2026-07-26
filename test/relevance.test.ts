@@ -18,6 +18,14 @@ describe("lexicalOverlapRatio", () => {
       "The Pythagoras theorem states that a squared plus b squared equals c squared.";
     expect(lexicalOverlapRatio("Pythagarus theorem", math)).toBeGreaterThanOrEqual(0.5);
   });
+
+  it("matches chemistry inside Electrochemistry and Daniel≈Daniell", () => {
+    const electro =
+      "Electrochemistry covers the Daniell cell with zinc and copper electrodes.";
+    expect(lexicalOverlapRatio("chemistry", electro)).toBe(1);
+    expect(lexicalOverlapRatio("electro chemistry", electro)).toBe(1);
+    expect(lexicalOverlapRatio("Daniel cell", electro)).toBeGreaterThanOrEqual(0.5);
+  });
 });
 
 describe("assessStudyRetrievalRelevance", () => {

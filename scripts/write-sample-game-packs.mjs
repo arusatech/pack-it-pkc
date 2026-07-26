@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 /**
- * Regenerate sample Study PKC game packs under pkc/packs/.
+ * Regenerate sample Study PKC game packs under the sibling pkc/packs/ folder.
  * Run from pack-it-pkc after build: npm run write:sample-games
+ *
+ * Writes Study PKC v3 / container PKC\\x02 packs (pack-it-pkc ≥ 1.3.3).
  */
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -11,21 +13,33 @@ import {
   createChessStudyPkc,
   createCustomStudyPkc,
   createSudokuStudyPkc,
+  createTicTacToeStudyPkc,
+  isPkcMagicV2,
 } from "../dist/index.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const outDir = join(__dirname, "../../../packs");
+// pack-it-pkc/scripts → sibling pkc/packs
+const outDir = join(__dirname, "../../pkc/packs");
 
 mkdirSync(outDir, { recursive: true });
 
+function writePack(name, pkc) {
+  if (!isPkcMagicV2(pkc)) {
+    throw new Error(`${name}: expected PKC\\x02 Study v3 container`);
+  }
+  const path = join(outDir, name);
+  writeFileSync(path, pkc);
+  console.log("wrote", path, pkc.byteLength, "bytes");
+}
+
 const chess = createChessStudyPkc({
   title: "Chess",
-  source: "packs/chess.study.pkc",
+  source: "packs/game_chess.pkc",
   difficulty: 3,
   playerColor: "w",
 });
-writeFileSync(join(outDir, "chess.study.pkc"), chess.pkc);
-console.log("wrote packs/chess.study.pkc", chess.pkc.byteLength, "bytes");
+writePack("chess.study.pkc", chess.pkc);
+writePack("game_chess.pkc", chess.pkc);
 
 const hello = createCustomStudyPkc({
   title: "Hello Game",
@@ -84,23 +98,35 @@ button:hover { border-color: var(--accent); }
 })();
 `,
 });
-writeFileSync(join(outDir, "hello-game.study.pkc"), hello.pkc);
-console.log("wrote packs/hello-game.study.pkc", hello.pkc.byteLength, "bytes");
+writePack("hello-game.study.pkc", hello.pkc);
 
 const ballSort = createBallSortStudyPkc({
   title: "Ball Sort",
-  source: "packs/ball-sort.study.pkc",
+  source: "packs/game_ball_sort.pkc",
   level: 1,
   colors: 4,
 });
-writeFileSync(join(outDir, "ball-sort.study.pkc"), ballSort.pkc);
-console.log("wrote packs/ball-sort.study.pkc", ballSort.pkc.byteLength, "bytes");
+writePack("ball-sort.study.pkc", ballSort.pkc);
+writePack("game_ball_sort.pkc", ballSort.pkc);
 
 const sudoku = createSudokuStudyPkc({
   title: "Sudoku",
-  source: "packs/sudoku.study.pkc",
+  source: "packs/game_sudoku.pkc",
   level: 1,
   difficulty: "easy",
 });
-writeFileSync(join(outDir, "sudoku.study.pkc"), sudoku.pkc);
-console.log("wrote packs/sudoku.study.pkc", sudoku.pkc.byteLength, "bytes");
+writePack("sudoku.study.pkc", sudoku.pkc);
+writePack("game_sudoku.pkc", sudoku.pkc);
+
+const ticTacToe = createTicTacToeStudyPkc({
+  title: "Tic Tac Toe",
+  source: "packs/game_tic_tac_toe.pkc",
+  mode: "ai",
+  difficulty: "hard",
+  first: "X",
+  playerMark: "X",
+});
+writePack("tic-tac-toe.study.pkc", ticTacToe.pkc);
+writePack("game_tic_tac_toe.pkc", ticTacToe.pkc);
+
+console.log("All sample game packs are Study PKC v3 (PKC\\x02).");

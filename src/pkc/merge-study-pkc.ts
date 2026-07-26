@@ -6,9 +6,11 @@ import {
   type Mcq,
   type PkcStudyDocument,
   type RagChunk,
+  type StudyAsset,
   type StudyBlock,
   type StudyGame,
 } from "./study-types.js";
+import { hashBytesHex } from "./study-assets.js";
 
 export type MergeStudySource = {
   /** Display / section label (usually the source file name). */
@@ -30,8 +32,13 @@ function prefixId(docIdx: number, id: string): string {
   return `m${docIdx}_${safe}`;
 }
 
-function remapBlock(docIdx: number, block: StudyBlock): StudyBlock {
-  return { ...block, id: prefixId(docIdx, block.id) };
+function remapBlock(docIdx: number, block: StudyBlock, assetIdMap: Map<string, string>): StudyBlock {
+  const next: StudyBlock = { ...block, id: prefixId(docIdx, block.id) };
+  if (block.assetId) {
+    const mapped = assetIdMap.get(block.assetId);
+    if (mapped) next.assetId = mapped;
+  }
+  return next;
 }
 
 function remapChunk(docIdx: number, chunk: RagChunk): RagChunk {
@@ -47,6 +54,10 @@ function remapFlashCard(docIdx: number, card: FlashCard): FlashCard {
     ...card,
     id: prefixId(docIdx, card.id),
     blockId: prefixId(docIdx, card.blockId),
+    solution: {
+      ...card.solution,
+      imageIds: card.solution?.imageIds?.map((id) => prefixId(docIdx, id)),
+    },
   };
 }
 
@@ -72,11 +83,20 @@ function sectionMarkdown(label: string, markdown: string): string {
   return `${heading}\n\n${body}`;
 }
 
+function rewriteAssetRefsInMarkdown(markdown: string, assetIdMap: Map<string, string>): string {
+  if (!assetIdMap.size) return markdown;
+  return markdown.replace(/!\[([^\]]*)\]\(pkc-asset:([^)\s]+)\)/g, (full, alt: string, id: string) => {
+    const mapped = assetIdMap.get(id);
+    if (!mapped) return full;
+    return `![${alt}](pkc-asset:${mapped})`;
+  });
+}
+
 /**
  * Merge two or more Study PKC documents into one.
  * Flash cards and MCQs are concatenated into their respective arrays (with
- * remapped ids so sources do not collide). Blocks, chunks, and games follow
- * the same pattern.
+ * remapped ids so sources do not collide). Blocks, chunks, assets, and games follow
+ * the same pattern. Identical image bytes are deduplicated.
  */
 export function mergeStudyDocuments(
   sources: MergeStudySource[],
@@ -92,9 +112,10 @@ export function mergeStudyDocuments(
   const flashCards: FlashCard[] = [];
   const mcqs: Mcq[] = [];
   const games: StudyGame[] = [];
+  const assets: StudyAsset[] = [];
+  const assetByHash = new Map<string, string>();
   const markdownParts: string[] = [];
   const warnings: string[] = [];
-  const embeddingModels = new Set<string>();
   const chatModels = new Set<string>();
 
   for (let i = 0; i < sources.length; i++) {
@@ -106,15 +127,30 @@ export function mergeStudyDocuments(
       );
     }
 
-    markdownParts.push(sectionMarkdown(src.label, doc.markdown ?? ""));
+    const assetIdMap = new Map<string, string>();
+    for (const asset of doc.assets ?? []) {
+      const hash = hashBytesHex(asset.data);
+      const existing = assetByHash.get(hash);
+      if (existing) {
+        assetIdMap.set(asset.id, existing);
+        continue;
+      }
+      const newId = prefixId(i, asset.id);
+      assets.push({ id: newId, mimeType: asset.mimeType, data: asset.data });
+      assetByHash.set(hash, newId);
+      assetIdMap.set(asset.id, newId);
+    }
 
-    for (const b of doc.blocks ?? []) blocks.push(remapBlock(i, b));
+    markdownParts.push(
+      rewriteAssetRefsInMarkdown(sectionMarkdown(src.label, doc.markdown ?? ""), assetIdMap),
+    );
+
+    for (const b of doc.blocks ?? []) blocks.push(remapBlock(i, b, assetIdMap));
     for (const c of doc.chunks ?? []) chunks.push(remapChunk(i, c));
     for (const f of doc.flashCards ?? []) flashCards.push(remapFlashCard(i, f));
     for (const m of doc.mcqs ?? []) mcqs.push(remapMcq(i, m));
     for (const g of doc.games ?? []) games.push(remapGame(i, g));
 
-    if (doc.models?.embedding) embeddingModels.add(doc.models.embedding);
     if (doc.models?.chat) chatModels.add(doc.models.chat);
     if (doc.warnings?.length) {
       for (const w of doc.warnings) warnings.push(`[${src.label}] ${w}`);
@@ -135,17 +171,15 @@ export function mergeStudyDocuments(
     chunks,
     flashCards,
     mcqs,
+    assets,
     games: mergedGames,
     models: {
-      embedding: [...embeddingModels][0] ?? first.document.models?.embedding ?? null,
       chat: [...chatModels][0] ?? first.document.models?.chat ?? null,
-      vectorIndex: first.document.models?.vectorIndex ?? null,
-      embeddingDimensions: first.document.models?.embeddingDimensions ?? null,
     },
     stats: {
       blockCount: blocks.length,
       chunkCount: chunks.length,
-      embeddedChunkCount: chunks.filter((c) => c.embedding?.length).length,
+      assetCount: assets.length,
       flashCardCount: flashCards.length,
       mcqCount: mcqs.length,
       gameCount: mergedGames.length,

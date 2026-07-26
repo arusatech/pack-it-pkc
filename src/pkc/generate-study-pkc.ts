@@ -1,9 +1,8 @@
 import type { GgufInferenceProvider } from "../inference/types.js";
 import {
-  DEFAULT_OFFLINE_MODEL_ID,
   SMOL_CHAT_MODEL_ID,
 } from "../inference/model-catalog.js";
-import { ensureEmbeddingModelReady, ensureModelReady, getActiveModelId, getLoadedModelId } from "../inference/model-session.js";
+import { ensureModelReady, getActiveModelId, getLoadedModelId } from "../inference/model-session.js";
 import { explainModelFailure } from "../inference/model-errors.js";
 import type { PdfDocumentBlocks } from "../pdf/pdf-block-types.js";
 import { packStudyPkc } from "./pack-study.js";
@@ -19,29 +18,33 @@ import {
   type PkcStudyDocument,
   type PkcStudyStats,
 } from "./study-types.js";
-import { createStudyVectorIndex } from "./vector/create-index.js";
-import type { StudyVectorBackend } from "./vector/types.js";
 
 export type GenerateStudyPkcOptions = {
   title?: string | null;
   source?: string | null;
   llmProvider?: GgufInferenceProvider | null;
+  /** @deprecated Ignored — embeddings are computed by the executor at chat time. */
   embeddingProvider?: GgufInferenceProvider | null;
   chatModelId?: string;
+  /** @deprecated Ignored — embeddings are not packed into Study PKC v3. */
   embeddingModelId?: string;
   onProgress?: (message: string) => void;
   generateFlashMcq?: boolean;
+  /**
+   * @deprecated Ignored — Study PKC v3 never stores embedding vectors.
+   * The executor embeds chunks lazily with BGE.
+   */
   generateEmbeddings?: boolean;
   /**
-   * When true (default), download/load Smol for LLM flash answers after embeddings.
+   * When true (default), download/load Smol for LLM flash answers.
    * Set false to finish faster with rule-based flashcards only.
    */
   loadChatModelIfNeeded?: boolean;
   /** Max ms to wait for chat model load when loadChatModelIfNeeded (default 120s). */
   chatModelLoadTimeoutMs?: number;
-  /** Max ms to wait for embedding model load (default 180s). */
+  /** @deprecated Ignored — no pack-time embedding. */
   embeddingModelLoadTimeoutMs?: number;
-  /** Host overrides for chunk / embed dim / USearch / Smol RAG knobs. */
+  /** Host overrides for chunk / Smol RAG knobs. */
   pipeline?: Partial<StudyPipelineConfig>;
 };
 
@@ -55,7 +58,7 @@ function buildStats(doc: Omit<PkcStudyDocument, "stats">): PkcStudyStats {
   return {
     blockCount: doc.blocks.length,
     chunkCount: doc.chunks.length,
-    embeddedChunkCount: doc.chunks.filter((c) => c.embedding.length > 0).length,
+    assetCount: doc.assets.length,
     flashCardCount: doc.flashCards.length,
     mcqCount: doc.mcqs.length,
     gameCount: doc.games.length,
@@ -81,8 +84,8 @@ function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise
 }
 
 /**
- * Build a self-contained study PKC (blocks + RAG chunks/embeddings + flash + MCQ).
- * Always returns a valid document; missing models produce warnings and empty vectors/cards as needed.
+ * Build a Study PKC v3 (blocks + text chunks + binary image assets + flash/MCQ).
+ * Embedding vectors are not packed — the host runs BGE lazily at chat time.
  */
 export async function generateStudyPkc(
   pdfBlocks: PdfDocumentBlocks,
@@ -93,16 +96,12 @@ export async function generateStudyPkc(
   const pipeline = resolveStudyPipelineConfig(options.pipeline);
   const wantFlash = options.generateFlashMcq !== false;
   const chatModelId = options.chatModelId ?? getActiveModelId() ?? SMOL_CHAT_MODEL_ID;
-  const embeddingModelId = options.embeddingModelId ?? DEFAULT_OFFLINE_MODEL_ID;
   const llm = options.llmProvider ?? null;
-  const embedProvider = options.embeddingProvider ?? llm;
   const loadChatIfNeeded = options.loadChatModelIfNeeded !== false;
   const chatLoadTimeout = options.chatModelLoadTimeoutMs ?? 120_000;
-  // BGE is ~17 MB; 60s is enough when loading from cache via LlamaService.
-  const embedLoadTimeout = options.embeddingModelLoadTimeoutMs ?? 60_000;
 
   onProgress?.("Mapping blocks…");
-  const { blocks, markdown } = blocksToStudyDocumentParts(pdfBlocks);
+  const { blocks, markdown, assets } = blocksToStudyDocumentParts(pdfBlocks);
 
   onProgress?.("Chunking for RAG…");
   const chunks = chunkStudyBlocks(blocks, {
@@ -110,73 +109,10 @@ export async function generateStudyPkc(
     chunkOverlapTokens: pipeline.chunkOverlapTokens,
   });
 
-  const wantEmbed =
-    options.generateEmbeddings !== false &&
-    chunks.length > 0 &&
-    typeof embedProvider?.embedText === "function";
-
-  let usedEmbeddingModel: string | null = null;
-  let usedVectorBackend: StudyVectorBackend | null = null;
-  let usedEmbeddingDimensions: number | null = null;
-  if (wantEmbed && embedProvider) {
-    try {
-      onProgress?.(`Loading embedding model ${embeddingModelId}…`);
-      await withTimeout(
-        ensureEmbeddingModelReady(embedProvider, embeddingModelId, {
-          onStatus: onProgress,
-          nCtx: pipeline.embeddingNCtx,
-        }),
-        embedLoadTimeout,
-        `Embedding model ${embeddingModelId}`,
-      );
-      usedEmbeddingModel = embeddingModelId;
-      for (let i = 0; i < chunks.length; i++) {
-        const chunk = chunks[i]!;
-        onProgress?.(`Embedding ${i + 1}/${chunks.length}…`);
-        try {
-          chunk.embedding = await embedProvider.embedText!(chunk.text);
-        } catch (err) {
-          warnings.push(
-            `Embedding failed for ${chunk.chunkId}: ${err instanceof Error ? err.message : String(err)}`,
-          );
-          chunk.embedding = [];
-        }
-      }
-
-      const embedded = chunks.filter((c) => c.embedding.length > 0);
-      if (embedded.length > 0) {
-        onProgress?.("Building USearch vector index…");
-        const dim = embedded[0]!.embedding.length;
-        usedEmbeddingDimensions = dim;
-        if (dim !== pipeline.embeddingDimensions) {
-          warnings.push(
-            `Embedding dimension ${dim} differs from pipeline.embeddingDimensions=${pipeline.embeddingDimensions}; using actual vector length for the index.`,
-          );
-        }
-        const index = await createStudyVectorIndex(dim, {
-          usearchConnectivity: pipeline.usearchConnectivity,
-          usearchExpansionAdd: pipeline.usearchExpansionAdd,
-          usearchExpansionSearch: pipeline.usearchExpansionSearch,
-        });
-        index.add(
-          embedded.map((c) => ({
-            chunkId: c.chunkId,
-            text: c.text,
-            embedding: c.embedding,
-          })),
-        );
-        usedVectorBackend = index.backend;
-        onProgress?.(
-          `Vector index ready (${index.backend}, ${index.size()} vectors)`,
-        );
-      }
-    } catch (err) {
-      const msg = explainModelFailure(embeddingModelId, err, /timed out/i.test(String(err)) ? "timeout" : "load");
-      onProgress?.(msg);
-      warnings.push(`Embeddings skipped: ${msg}`);
-    }
-  } else if (options.generateEmbeddings !== false && chunks.length > 0) {
-    warnings.push("Embeddings skipped: provider has no embedText() (download BGE and use an embed-capable provider).");
+  if (options.generateEmbeddings === true) {
+    warnings.push(
+      "generateEmbeddings is ignored in Study PKC v3 — embeddings are computed by the executor at chat time.",
+    );
   }
 
   let flashCards = [] as Awaited<ReturnType<typeof generateFlashCards>>;
@@ -244,12 +180,10 @@ export async function generateStudyPkc(
     chunks,
     flashCards,
     mcqs,
+    assets,
     games: [],
     models: {
-      embedding: usedEmbeddingModel,
       chat: usedChatModel,
-      vectorIndex: usedVectorBackend,
-      embeddingDimensions: usedEmbeddingDimensions,
     },
     warnings: warnings.length ? warnings : undefined,
   };
@@ -262,7 +196,7 @@ export async function generateStudyPkc(
   onProgress?.("Packing study PKC…");
   const pkc = packStudyPkc(document);
   onProgress?.(
-    `Study PKC ready · ${document.stats.blockCount} blocks · ${document.stats.chunkCount} chunks · ${document.stats.flashCardCount} flash · ${document.stats.mcqCount} MCQ`,
+    `Study PKC ready · ${document.stats.blockCount} blocks · ${document.stats.chunkCount} chunks · ${document.stats.assetCount} assets · ${document.stats.flashCardCount} flash · ${document.stats.mcqCount} MCQ`,
   );
 
   return { document, pkc, warnings };

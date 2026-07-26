@@ -5,6 +5,7 @@
  * chunks), then flash card imageIds, then same-page / blockId fallbacks.
  */
 
+import { assetToDataUrl, findStudyAsset } from "../study-assets.js";
 import type { PkcStudyDocument, StudyBlock } from "../study-types.js";
 import type { RankedChunk } from "./hybrid.js";
 
@@ -12,11 +13,16 @@ export interface StudyChatImage {
   src: string;
   caption?: string;
   blockId?: string;
+  /**
+   * Full searchable text from the figure (caption + PDF/OCR “text in image”).
+   * Used so chat replies include equations/labels from diagrams, not only the PNG.
+   */
+  ocrText?: string;
 }
 
 function imageBlocks(doc: PkcStudyDocument): StudyBlock[] {
   return (doc.blocks ?? []).filter(
-    (b) => b.kind === "image" && typeof b.dataUrl === "string" && b.dataUrl.startsWith("data:image/"),
+    (b) => b.kind === "image" && !!b.assetId && !!findStudyAsset(doc.assets, b.assetId),
   );
 }
 
@@ -39,7 +45,7 @@ function chunkMeta(
 }
 
 /**
- * Resolve up to `maxImages` data-URL figures related to retrieved chunks.
+ * Resolve up to `maxImages` figures related to retrieved chunks (as data URLs).
  */
 export function resolveStudyChatImages(
   doc: PkcStudyDocument,
@@ -61,18 +67,27 @@ export function resolveStudyChatImages(
   const out: StudyChatImage[] = [];
 
   const tryAdd = (block: StudyBlock | undefined, caption?: string) => {
-    if (!block?.dataUrl || seen.has(block.dataUrl) || out.length >= maxImages) return;
-    seen.add(block.dataUrl);
+    if (!block?.assetId || seen.has(block.assetId) || out.length >= maxImages) return;
+    const asset = findStudyAsset(doc.assets, block.assetId);
+    if (!asset) return;
+    seen.add(block.assetId);
+    const ocrBody = [block.title, block.content, block.ocrText]
+      .map((s) => (s ?? "").trim())
+      .filter(Boolean)
+      .filter((s, i, arr) => arr.findIndex((t) => t === s) === i)
+      .join("\n\n")
+      .trim();
     const label =
       caption ||
       block.title ||
-      block.ocrText?.trim().slice(0, 80) ||
-      block.content?.trim().slice(0, 80) ||
+      block.ocrText?.trim().slice(0, 120) ||
+      block.content?.trim().slice(0, 120) ||
       "Figure";
     out.push({
-      src: block.dataUrl,
+      src: assetToDataUrl(asset),
       caption: label,
       blockId: block.id,
+      ocrText: ocrBody || undefined,
     });
   };
 

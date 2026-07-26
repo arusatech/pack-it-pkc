@@ -288,10 +288,11 @@ async function handleGenerateStudyPkc(): Promise<void> {
     const { stats, models, warnings } = result.document;
     const lines = [
       `blocks: ${stats.blockCount}`,
-      `chunks: ${stats.chunkCount} (embedded: ${stats.embeddedChunkCount})`,
+      `chunks: ${stats.chunkCount}`,
+      `assets: ${stats.assetCount}`,
       `flashcards: ${stats.flashCardCount}`,
       `mcqs: ${stats.mcqCount}`,
-      `models: embedding=${models.embedding ?? "—"} chat=${models.chat ?? "—"}`,
+      `models: chat=${models.chat ?? "—"} (embeddings at chat time)`,
     ];
     if (warnings?.length) {
       lines.push("", "warnings:", ...warnings.map((w) => `· ${w}`));
@@ -302,7 +303,7 @@ async function handleGenerateStudyPkc(): Promise<void> {
       ? `Study PKC ready with ${result.warnings.length} warning(s)`
       : "Study PKC ready";
     setStatus(
-      `Study PKC · ${stats.flashCardCount} flash · ${stats.mcqCount} MCQ · ${stats.embeddedChunkCount}/${stats.chunkCount} embedded`,
+      `Study PKC · ${stats.flashCardCount} flash · ${stats.mcqCount} MCQ · ${stats.chunkCount} chunks · ${stats.assetCount} assets`,
       "ok",
     );
   } catch (err) {

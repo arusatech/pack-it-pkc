@@ -189,7 +189,12 @@ export async function ensureEmbeddingModelReady(
         embedding: true,
         nCtx: options.nCtx,
         nBatch: options.nBatch,
-        nGpuLayers: options.nGpuLayers,
+        // Embeddings run on CPU by default. BGE-micro is tiny (~ms on CPU), and
+        // the GPU embedding path is the crash site on several backends — most
+        // notably Intel iGPU Vulkan (0xC0000005 during set_embeddings / decode).
+        // Chat generation still uses the GPU; only the embedding context is CPU.
+        // Callers can force GPU offload by passing an explicit nGpuLayers.
+        nGpuLayers: options.nGpuLayers ?? 0,
         ...(options.onStatus
           ? {
               onProgress: (p: number) => {

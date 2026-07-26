@@ -32,6 +32,17 @@ export {
   type RetrieveStudyContextOptions,
 } from "./retrieve.js";
 export {
+  ensureStudyChunkEmbeddings,
+  fingerprintStudyCorpus,
+  studyEmbeddingCacheKey,
+  getDefaultStudyEmbeddingCache,
+  clearDefaultStudyEmbeddingCache,
+  type StudyEmbeddingCache,
+  type StudyChunkEmbeddingRecord,
+  type StudyEmbeddingCacheKeyParts,
+  type EnsureStudyChunkEmbeddingsOptions,
+} from "./embed-chunks.js";
+export {
   resolveStudyChatImages,
   type StudyChatImage,
 } from "./images.js";

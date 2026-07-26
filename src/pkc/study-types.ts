@@ -1,6 +1,6 @@
-/** Study PKC schema (version 2) — self-contained RAG + flash + MCQ export. */
+/** Study PKC schema (version 3) — text + binary assets; embeddings computed at runtime. */
 
-export const PKC_STUDY_VERSION = 2 as const;
+export const PKC_STUDY_VERSION = 3 as const;
 
 export type StudyBlockKind =
   | "text"
@@ -19,6 +19,14 @@ export interface StudyBBox {
   h: number;
 }
 
+/** Binary asset stored outside the JSON catalog (PNG/JPEG/WebP, etc.). */
+export interface StudyAsset {
+  id: string;
+  mimeType: string;
+  /** Raw bytes. Present in memory after unpack / before pack. */
+  data: Uint8Array;
+}
+
 export interface StudyBlock {
   id: string;
   page: number;
@@ -29,7 +37,8 @@ export interface StudyBlock {
   contentFormat?: "plain" | "mhchem" | "mixed" | "latex";
   question?: string;
   answer?: string;
-  dataUrl?: string;
+  /** Reference into `PkcStudyDocument.assets` (replaces inline data URLs). */
+  assetId?: string;
   /** PDF text-layer / OCR for image regions (also merged into `content` for RAG). */
   ocrText?: string;
 }
@@ -40,8 +49,6 @@ export interface RagChunk {
   page: number;
   kind: StudyBlockKind;
   text: string;
-  /** Dense vector; empty when embeddings were skipped. */
-  embedding: number[];
 }
 
 export interface FlashCard {
@@ -155,7 +162,7 @@ export type StudyGame = StudyGameSpec;
 export interface PkcStudyStats {
   blockCount: number;
   chunkCount: number;
-  embeddedChunkCount: number;
+  assetCount: number;
   flashCardCount: number;
   mcqCount: number;
   gameCount: number;
@@ -171,15 +178,13 @@ export interface PkcStudyDocument {
   chunks: RagChunk[];
   flashCards: FlashCard[];
   mcqs: Mcq[];
+  /** Binary assets referenced by blocks / markdown (`pkc-asset:`). */
+  assets: StudyAsset[];
   /** Interactive games (chess, …). Empty when none. */
   games: StudyGame[];
   models: {
-    embedding?: string | null;
+    /** Chat model used when flash/MCQ were generated (optional). */
     chat?: string | null;
-    /** Dense ANN backend used when embeddings were built (`usearch` or `exact-cosine`). */
-    vectorIndex?: "usearch" | "exact-cosine" | null;
-    /** BGE (or host) embedding width used when vectors were built. */
-    embeddingDimensions?: number | null;
   };
   stats: PkcStudyStats;
   warnings?: string[];

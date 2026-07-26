@@ -60,7 +60,7 @@ describe("textsForStudyBlock + chunkStudyBlocks (all kinds → RAG)", () => {
       title: "Galvanic cell",
       content: "Zn | Zn2+ || Cu2+ | Cu",
       ocrText: "Zn | Zn2+ || Cu2+ | Cu",
-      dataUrl: "data:image/png;base64,aaa",
+      assetId: "asset-img1",
       bbox,
     };
     const texts = textsForStudyBlock(image);
@@ -150,11 +150,18 @@ describe("toStudyBlock maps OCR and table rows", () => {
     };
     const study = toStudyBlock(pdfImage);
     expect(study.kind).toBe("image");
-    expect(study.dataUrl).toMatch(/^data:image\//);
+    expect(study.assetId).toBeUndefined(); // no assets collector passed
     expect(study.ocrText).toMatch(/Anode Zinc/);
     expect(study.content).toMatch(/Figure caption/);
     expect(study.content).toMatch(/Anode Zinc/);
     expect(textsForStudyBlock(study).join(" ")).toMatch(/Anode Zinc/);
+
+    const assets: import("../src/pkc/study-types.js").StudyAsset[] = [];
+    const byHash = new Map<string, string>();
+    const withAsset = toStudyBlock(pdfImage, assets, byHash);
+    expect(withAsset.assetId).toBeTruthy();
+    expect(assets).toHaveLength(1);
+    expect(assets[0]!.mimeType).toMatch(/^image\//);
   });
 
   it("fills table content from rows when content empty", () => {
@@ -178,6 +185,8 @@ describe("toStudyBlock maps OCR and table rows", () => {
 
 describe("resolveStudyChatImages prefers image-kind retrieval hits", () => {
   it("attaches the figure whose OCR chunk ranked first", () => {
+    const pngA = new TextEncoder().encode("AAA");
+    const pngB = new TextEncoder().encode("BBB");
     const doc: PkcStudyDocument = {
       version: PKC_STUDY_VERSION,
       title: "t",
@@ -191,7 +200,7 @@ describe("resolveStudyChatImages prefers image-kind retrieval hits", () => {
           kind: "image",
           content: "Zn anode",
           ocrText: "Zn anode",
-          dataUrl: "data:image/png;base64,AAA",
+          assetId: "a1",
           bbox,
         },
         {
@@ -199,7 +208,7 @@ describe("resolveStudyChatImages prefers image-kind retrieval hits", () => {
           page: 1,
           kind: "image",
           content: "unrelated",
-          dataUrl: "data:image/png;base64,BBB",
+          assetId: "b1",
           bbox,
         },
       ],
@@ -210,17 +219,20 @@ describe("resolveStudyChatImages prefers image-kind retrieval hits", () => {
           page: 0,
           kind: "image",
           text: "Zn anode",
-          embedding: [],
         },
       ],
       flashCards: [],
       mcqs: [],
+      assets: [
+        { id: "a1", mimeType: "image/png", data: pngA },
+        { id: "b1", mimeType: "image/png", data: pngB },
+      ],
       games: [],
-      models: { embedding: null, chat: null },
+      models: { chat: null },
       stats: {
         blockCount: 2,
         chunkCount: 1,
-        embeddedChunkCount: 0,
+        assetCount: 2,
         flashCardCount: 0,
         mcqCount: 0,
         gameCount: 0,
@@ -232,6 +244,6 @@ describe("resolveStudyChatImages prefers image-kind retrieval hits", () => {
     ]);
     expect(images).toHaveLength(1);
     expect(images[0]!.blockId).toBe("img-a");
-    expect(images[0]!.src).toContain("AAA");
+    expect(images[0]!.src).toContain("base64");
   });
 });

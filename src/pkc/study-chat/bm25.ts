@@ -50,8 +50,22 @@ export class StudyBm25Index {
     const trimmed = (query ?? "").trim();
     if (!trimmed) return [];
 
-    const raw = entry.index.search(trimmed, { limit }) as unknown;
-    const orderedIds = collectOrderedIds(raw, limit);
+    // FlexSearch indexes whole tokens (forward prefixes). "electro chemistry"
+    // must also try the joined form so it can hit "Electrochemistry".
+    const variants = queryVariants(trimmed);
+    const orderedIds: string[] = [];
+    const seen = new Set<string>();
+    for (const variant of variants) {
+      const raw = entry.index.search(variant, { limit }) as unknown;
+      for (const id of collectOrderedIds(raw, limit)) {
+        if (seen.has(id)) continue;
+        seen.add(id);
+        orderedIds.push(id);
+        if (orderedIds.length >= limit) break;
+      }
+      if (orderedIds.length >= limit) break;
+    }
+
     if (orderedIds.length === 0) return [];
 
     const count = orderedIds.length;
@@ -73,6 +87,18 @@ export class StudyBm25Index {
 
 /** Shared singleton for process-lifetime indexes keyed by study doc identity. */
 export const studyBm25 = new StudyBm25Index();
+
+/** Original query plus space/hyphen-compacted form (electro chemistry → electrochemistry). */
+export function queryVariants(query: string): string[] {
+  const trimmed = query.trim().replace(/\s+/g, " ");
+  if (!trimmed) return [];
+  const out = [trimmed];
+  const compact = trimmed.replace(/[\s\-_/]+/g, "");
+  if (compact && compact.toLowerCase() !== trimmed.toLowerCase()) {
+    out.push(compact);
+  }
+  return out;
+}
 
 function collectOrderedIds(raw: unknown, limit: number): string[] {
   if (!Array.isArray(raw)) return [];

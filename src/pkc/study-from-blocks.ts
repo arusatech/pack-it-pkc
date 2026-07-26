@@ -1,11 +1,17 @@
 import type { PdfBlock, PdfDocumentBlocks, PdfImageBlock, PdfQaBlock, PdfTableBlock } from "../pdf/pdf-block-types.js";
-import { blocksToMarkdown, tableRowsToMarkdown } from "../pdf/pdf-blocks-to-markdown.js";
+import { tableRowsToMarkdown } from "../pdf/pdf-blocks-to-markdown.js";
 import { asQaBlock, isQaSegment } from "../pdf/pdf-qa.js";
 import {
   contentHasChemistryMarkup,
   normalizeChemistryMarkupForStudy,
 } from "../pdf/chemistry-normalize.js";
-import type { StudyBlock, StudyBlockKind } from "./study-types.js";
+import { mergePartialNumberingLines } from "../pdf/merge-partial-numbering.js";
+import { qaPartsToContent } from "../pdf/pdf-qa.js";
+import {
+  pkcAssetRef,
+  registerDataUrlAsset,
+} from "./study-assets.js";
+import type { StudyAsset, StudyBlock, StudyBlockKind } from "./study-types.js";
 
 function kindForBlock(block: PdfBlock): StudyBlockKind {
   if (block.type === "qa" || isQaSegment(block)) return "qa";
@@ -43,8 +49,14 @@ function uniqNonEmpty(parts: Array<string | undefined | null>): string[] {
  * Map a canvas/PDF block into a StudyBlock with **searchable text** filled.
  * Image OCR, table rows, QA pairs, formula/math, and plain prose all land in
  * fields that {@link textsForStudyBlock} / BGE / USearch consume.
+ *
+ * Image pixels are registered into `assets` (content-addressed) and linked via `assetId`.
  */
-export function toStudyBlock(block: PdfBlock): StudyBlock {
+export function toStudyBlock(
+  block: PdfBlock,
+  assets?: StudyAsset[],
+  assetByHash?: Map<string, string>,
+): StudyBlock {
   const kind = kindForBlock(block);
   const normalizedContent = normalizeChemistryMarkupForStudy(block.content ?? "");
   const base: StudyBlock = {
@@ -81,30 +93,75 @@ export function toStudyBlock(block: PdfBlock): StudyBlock {
     base.ocrText = ocr || undefined;
     // Searchable body: caption + OCR (deduped). Title stays on `title` for chunking.
     base.content = uniqNonEmpty([caption, ocr]).join("\n\n");
-    if (image.dataUrl) base.dataUrl = image.dataUrl;
+    if (image.dataUrl && assets && assetByHash) {
+      const assetId = registerDataUrlAsset(
+        image.dataUrl,
+        assets,
+        assetByHash,
+        `img-${block.id}`,
+      );
+      if (assetId) base.assetId = assetId;
+    }
     return base;
   }
 
   return base;
 }
 
-/** Flatten PdfDocumentBlocks into ordered StudyBlock[] plus markdown. */
+function renderStudyBlockMarkdown(block: StudyBlock): string {
+  switch (block.kind) {
+    case "heading": {
+      const body = block.content.trim();
+      return body.startsWith("#") ? body : `# ${body}`;
+    }
+    case "image": {
+      const alt = block.content.trim() || block.title || "image";
+      const src = block.assetId ? pkcAssetRef(block.assetId) : "";
+      const markdown = `![${alt}](${src})`;
+      const ocr = block.ocrText?.trim();
+      // Prefer OCR after the image; caption may already be in `content`/alt.
+      if (ocr && ocr !== alt) return `${markdown}\n\n${ocr}`;
+      return markdown;
+    }
+    case "qa":
+      return qaPartsToContent(block.question ?? "", block.answer ?? "");
+    case "table":
+    case "list":
+    case "text":
+    case "formula":
+    case "math":
+    default:
+      return block.content.trim();
+  }
+}
+
+/** Flatten PdfDocumentBlocks into ordered StudyBlock[] plus markdown + binary assets. */
 export function blocksToStudyDocumentParts(doc: PdfDocumentBlocks): {
   blocks: StudyBlock[];
   markdown: string;
+  assets: StudyAsset[];
 } {
   const blocks: StudyBlock[] = [];
+  const assets: StudyAsset[] = [];
+  const assetByHash = new Map<string, string>();
+  const markdownParts: string[] = [];
+
   for (let pageIndex = 0; pageIndex < doc.pageCount; pageIndex++) {
     const page = doc.pages[String(pageIndex)];
     if (!page) continue;
     for (const blockId of page.order) {
       const block = page.blocks[blockId];
       if (!block) continue;
-      blocks.push(toStudyBlock(block));
+      const study = toStudyBlock(block, assets, assetByHash);
+      blocks.push(study);
+      const rendered = renderStudyBlockMarkdown(study);
+      if (rendered) markdownParts.push(rendered);
     }
   }
+
   return {
     blocks,
-    markdown: blocksToMarkdown(doc),
+    assets,
+    markdown: mergePartialNumberingLines(markdownParts.join("\n\n").trim()),
   };
 }

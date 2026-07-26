@@ -1,6 +1,8 @@
 /**
  * Study PKC retrieval: FlexSearch BM25 + BGE vector hybrid via USearch / exact cosine.
  * Off-topic queries (weak cosine + no lexical overlap) return empty snippets → "not found".
+ *
+ * Study v3 packs store text only; corpus vectors are embedded lazily and cached.
  */
 
 import type { GgufInferenceProvider } from "../../inference/types.js";
@@ -17,8 +19,14 @@ import type { PkcStudyDocument } from "../study-types.js";
 import { createStudyVectorIndex } from "../vector/create-index.js";
 import type { StudyVectorIndex } from "../vector/types.js";
 import { studyBm25 } from "./bm25.js";
+import {
+  clearDefaultStudyEmbeddingCache,
+  ensureStudyChunkEmbeddings,
+  fingerprintStudyCorpus,
+  type StudyEmbeddingCache,
+} from "./embed-chunks.js";
 import { fuseRankedLists, type RankedChunk } from "./hybrid.js";
-import { assessStudyRetrievalRelevance } from "./relevance.js";
+import { assessStudyRetrievalRelevance, lexicalOverlapRatio } from "./relevance.js";
 
 export type StudyRetrieveMode = "hybrid" | "bm25-only" | "bm25-no-vectors" | "no-match";
 
@@ -30,11 +38,13 @@ export interface StudyRetrieveResult {
   vectorBackend?: StudyVectorIndex["backend"];
   /** Why retrieval was accepted or rejected. */
   relevance?: ReturnType<typeof assessStudyRetrievalRelevance>;
+  /** True when corpus vectors came from cache this call. */
+  embeddingsFromCache?: boolean;
 }
 
 export type RetrieveStudyContextOptions = {
   provider?: GgufInferenceProvider | null;
-  /** When true, load BGE and run vector arm (slower: swaps out chat model). */
+  /** When true (default), load BGE, embed corpus if needed, and run vector arm. */
   useVectors?: boolean;
   /** Host pipeline overrides (merged with defaults). */
   pipeline?: Partial<StudyPipelineConfig>;
@@ -42,14 +52,18 @@ export type RetrieveStudyContextOptions = {
   bm25Limit?: number;
   vectorLimit?: number;
   fuseCap?: number;
+  /** Embedding model id (default BGE micro). */
+  embeddingModelId?: string;
+  /** Optional durable cache (IndexedDB); defaults to in-memory. */
+  embeddingCache?: StudyEmbeddingCache;
   onStatus?: (msg: string) => void;
 };
 
 /** Build searchable corpus: RAG chunks + flash cards + MCQs. */
 export function collectStudySearchChunks(
   doc: PkcStudyDocument,
-): Array<{ chunkId: string; text: string; embedding?: number[] }> {
-  const out: Array<{ chunkId: string; text: string; embedding?: number[] }> = [];
+): Array<{ chunkId: string; text: string }> {
+  const out: Array<{ chunkId: string; text: string }> = [];
 
   for (const c of doc.chunks ?? []) {
     const text = (c.text ?? "").trim();
@@ -57,7 +71,6 @@ export function collectStudySearchChunks(
     out.push({
       chunkId: c.chunkId || `chunk-${out.length}`,
       text,
-      embedding: c.embedding?.length ? c.embedding : undefined,
     });
   }
 
@@ -88,7 +101,8 @@ export function collectStudySearchChunks(
 }
 
 function docIndexKey(doc: PkcStudyDocument): string {
-  return `${doc.source ?? "study"}|${doc.createdAt}|${doc.stats?.chunkCount ?? 0}|${doc.flashCards?.length ?? 0}|${doc.mcqs?.length ?? 0}|${doc.stats?.embeddedChunkCount ?? 0}`;
+  const corpus = collectStudySearchChunks(doc);
+  return `${doc.source ?? "study"}|${doc.createdAt}|${fingerprintStudyCorpus(corpus)}|${corpus.length}`;
 }
 
 function ensureBm25Index(doc: PkcStudyDocument): string {
@@ -110,22 +124,17 @@ type CachedVectorIndex = {
 const vectorIndexCache = new Map<string, CachedVectorIndex>();
 
 async function ensureVectorIndex(
-  doc: PkcStudyDocument,
+  indexKey: string,
   withVectors: Array<{ chunkId: string; text: string; embedding: number[] }>,
   pipeline: StudyPipelineConfig,
+  dimensions: number,
 ): Promise<StudyVectorIndex> {
-  const key = docIndexKey(doc);
-  const cached = vectorIndexCache.get(key);
+  const cached = vectorIndexCache.get(indexKey);
   if (cached && cached.index.size() === withVectors.length) {
     return cached.index;
   }
 
-  const dimensions =
-    withVectors[0]?.embedding.length ??
-    doc.models?.embeddingDimensions ??
-    pipeline.embeddingDimensions ??
-    BGE_EMBEDDING_DIMENSION;
-  const index = await createStudyVectorIndex(dimensions, {
+  const index = await createStudyVectorIndex(dimensions || BGE_EMBEDDING_DIMENSION, {
     usearchConnectivity: pipeline.usearchConnectivity,
     usearchExpansionAdd: pipeline.usearchExpansionAdd,
     usearchExpansionSearch: pipeline.usearchExpansionSearch,
@@ -137,13 +146,14 @@ async function ensureVectorIndex(
       embedding: c.embedding,
     })),
   );
-  vectorIndexCache.set(key, { key, index });
+  vectorIndexCache.set(indexKey, { key: indexKey, index });
   return index;
 }
 
 /** Drop cached dense indexes (tests / memory pressure). */
 export function clearStudyVectorIndexCache(): void {
   vectorIndexCache.clear();
+  clearDefaultStudyEmbeddingCache();
 }
 
 function attachBestVectorScores(
@@ -157,12 +167,41 @@ function attachBestVectorScores(
   }));
 }
 
+/**
+ * Lexical scan over the full corpus so substring hits like "chemistry" inside
+ * "Electrochemistry", or fuzzy "Daniel"≈"Daniell", still enter the fuse list
+ * when FlexSearch token search misses them.
+ */
+function lexicalCorpusHits(
+  corpus: Array<{ chunkId: string; text: string }>,
+  query: string,
+  limit: number,
+): RankedChunk[] {
+  if (limit <= 0 || corpus.length === 0) return [];
+  const scored: RankedChunk[] = [];
+  for (const chunk of corpus) {
+    const overlap = lexicalOverlapRatio(query, chunk.text);
+    if (overlap <= 0) continue;
+    scored.push({
+      chunkId: chunk.chunkId,
+      text: chunk.text,
+      score: overlap,
+    });
+  }
+  scored.sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score;
+    return a.chunkId < b.chunkId ? -1 : a.chunkId > b.chunkId ? 1 : 0;
+  });
+  return scored.slice(0, limit);
+}
+
 function gateRelevant(
   query: string,
   ranked: RankedChunk[],
   mode: StudyRetrieveMode,
   pipeline: StudyPipelineConfig,
   vectorBackend?: StudyVectorIndex["backend"],
+  embeddingsFromCache?: boolean,
 ): StudyRetrieveResult {
   const relevance = assessStudyRetrievalRelevance(query, ranked, {
     minVectorScore: pipeline.minVectorScore,
@@ -175,6 +214,7 @@ function gateRelevant(
       mode: "no-match",
       vectorBackend,
       relevance,
+      embeddingsFromCache,
     };
   }
   return {
@@ -183,6 +223,7 @@ function gateRelevant(
     mode,
     vectorBackend,
     relevance,
+    embeddingsFromCache,
   };
 }
 
@@ -207,32 +248,51 @@ export async function retrieveStudyContext(
   );
 
   const corpus = collectStudySearchChunks(doc);
-  const withVectors = corpus.filter(
-    (c): c is { chunkId: string; text: string; embedding: number[] } =>
-      !!c.embedding && c.embedding.length > 0,
-  );
+  // Substring / fuzzy lexical arm (chemistry⊂Electrochemistry, Daniel≈Daniell).
+  const lexicalHits = lexicalCorpusHits(corpus, q, bm25Limit);
+  const lexicalBm25 = fuseRankedLists(bm25Hits, lexicalHits, Math.max(bm25Limit, lexicalHits.length));
+
   const provider = opts?.provider ?? null;
-  const wantVectors = opts?.useVectors !== false && withVectors.length > 0 && !!provider?.embedText;
+  const wantVectors =
+    opts?.useVectors !== false && corpus.length > 0 && !!provider?.embedText;
 
   if (!wantVectors) {
-    const ranked = bm25Hits.slice(0, fuseCap);
+    const ranked = lexicalBm25.slice(0, fuseCap);
     return gateRelevant(
       q,
       ranked,
-      withVectors.length ? "bm25-only" : "bm25-no-vectors",
+      provider?.embedText ? "bm25-only" : "bm25-no-vectors",
       pipeline,
     );
   }
 
   try {
-    opts?.onStatus?.("Embedding query for hybrid retrieval…");
-    await ensureEmbeddingModelReady(provider!, DEFAULT_OFFLINE_MODEL_ID, {
+    const embedded = await ensureStudyChunkEmbeddings(corpus, {
+      provider: provider!,
+      pipeline,
+      embeddingModelId: opts?.embeddingModelId ?? DEFAULT_OFFLINE_MODEL_ID,
+      cache: opts?.embeddingCache,
       onStatus: opts?.onStatus,
-      nCtx: pipeline.embeddingNCtx,
     });
+
+    opts?.onStatus?.("Embedding query for hybrid retrieval…");
+    await ensureEmbeddingModelReady(
+      provider!,
+      opts?.embeddingModelId ?? DEFAULT_OFFLINE_MODEL_ID,
+      {
+        onStatus: opts?.onStatus,
+        nCtx: pipeline.embeddingNCtx,
+      },
+    );
     const queryVec = await provider!.embedText!(q);
     opts?.onStatus?.("Searching USearch / vector index…");
-    const vectorIndex = await ensureVectorIndex(doc, withVectors, pipeline);
+    const vectorIndexKey = `${indexKey}|${embedded.cacheKey}`;
+    const vectorIndex = await ensureVectorIndex(
+      vectorIndexKey,
+      embedded.records,
+      pipeline,
+      embedded.dimensions,
+    );
     const vectorHits = vectorIndex
       .search(queryVec, vectorLimit)
       .filter((h) => h.score >= pipeline.minVectorScore)
@@ -246,12 +306,19 @@ export async function retrieveStudyContext(
       );
 
     const fused = attachBestVectorScores(
-      fuseRankedLists(vectorHits, bm25Hits, fuseCap),
+      fuseRankedLists(vectorHits, lexicalBm25, fuseCap),
       vectorHits,
     );
-    return gateRelevant(q, fused, "hybrid", pipeline, vectorIndex.backend);
+    return gateRelevant(
+      q,
+      fused,
+      "hybrid",
+      pipeline,
+      vectorIndex.backend,
+      embedded.fromCache,
+    );
   } catch {
-    const ranked = bm25Hits.slice(0, fuseCap);
+    const ranked = lexicalBm25.slice(0, fuseCap);
     return gateRelevant(q, ranked, "bm25-only", pipeline);
   }
 }

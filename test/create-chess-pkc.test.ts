@@ -57,7 +57,7 @@ describe("createChessStudyPkc", () => {
       stats: {
         blockCount: 0,
         chunkCount: 0,
-        embeddedChunkCount: 0,
+        assetCount: 0,
         flashCardCount: 0,
         mcqCount: 0,
       },

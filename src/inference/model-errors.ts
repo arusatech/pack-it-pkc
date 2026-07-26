@@ -10,7 +10,20 @@ export function explainModelFailure(
   err: unknown,
   phase: "download" | "load" | "timeout" | "skip" = "load",
 ): string {
-  const raw = err instanceof Error ? err.message : String(err ?? "unknown error");
+  const raw =
+    err instanceof Error
+      ? err.message
+      : typeof err === "string"
+        ? err
+        : err && typeof err === "object" && typeof (err as { message?: unknown }).message === "string"
+          ? (err as { message: string }).message
+          : (() => {
+              try {
+                return JSON.stringify(err) ?? "unknown error";
+              } catch {
+                return String(err ?? "unknown error");
+              }
+            })();
   const lower = raw.toLowerCase();
   const entry = getModelById(modelId);
   const sizeHint = entry?.sizeMB
@@ -24,6 +37,18 @@ export function explainModelFailure(
       `Skipped loading ${modelId} (opted out of chat load).` +
       sizeHint +
       " Flashcards use rule-based answers. Load the model from the model picker, or leave loadChatModelIfNeeded enabled, for AI-assisted cards."
+    );
+  }
+
+  if (
+    /permanent-wasm-fallback|sidecar failed|health-check-failed|binary-missing|wasm-fallback/i.test(
+      lower,
+    )
+  ) {
+    return (
+      `Native LLM sidecar could not start (${raw}).` +
+      sizeHint +
+      " Try Settings → Backend override → Native CPU, then restart the app. Study PKC continues with rule-based flashcards."
     );
   }
 
@@ -91,7 +116,7 @@ export function explainModelFailure(
   return (
     `Could not load ${modelId}.` +
     sizeHint +
-    " Possible causes: low disk space, low RAM, or a partial download. Details: " +
+    " Check the app log (Settings → Open log) for sidecar/backend details. Details: " +
     raw
   );
 }

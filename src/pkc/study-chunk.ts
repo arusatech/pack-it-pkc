@@ -212,7 +212,6 @@ export function chunkStudyBlocks(
           page: block.page,
           kind: block.kind,
           text,
-          embedding: [],
         });
       }
     }
