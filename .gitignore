@@ -3,4 +3,5 @@ dist/
 test/manual-convert/dist/
 ref-code/
 *.log
+*.tgz
 .DS_Store
