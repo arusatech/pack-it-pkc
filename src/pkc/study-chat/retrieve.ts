@@ -59,7 +59,12 @@ export type RetrieveStudyContextOptions = {
   onStatus?: (msg: string) => void;
 };
 
-/** Build searchable corpus: RAG chunks + flash cards + MCQs. */
+/** Build searchable corpus for chat RAG: Study chunks only (not quiz items).
+ *
+ * Flash cards and MCQs have their own host UI — including them here makes short
+ * queries like "chemical" return quiz stems instead of textbook passages, and
+ * forces unnecessary BGE embedding of quiz text.
+ */
 export function collectStudySearchChunks(
   doc: PkcStudyDocument,
 ): Array<{ chunkId: string; text: string }> {
@@ -72,21 +77,6 @@ export function collectStudySearchChunks(
       chunkId: c.chunkId || `chunk-${out.length}`,
       text,
     });
-  }
-
-  for (const fc of doc.flashCards ?? []) {
-    const text = [fc.info, fc.solution?.text].filter(Boolean).join("\n").trim();
-    if (!text) continue;
-    out.push({ chunkId: `flash:${fc.id}`, text });
-  }
-
-  for (const m of doc.mcqs ?? []) {
-    const text = [m.question, ...(m.options ?? []), m.explanation]
-      .filter(Boolean)
-      .join("\n")
-      .trim();
-    if (!text) continue;
-    out.push({ chunkId: `mcq:${m.id}`, text });
   }
 
   if (out.length === 0 && doc.markdown?.trim()) {
