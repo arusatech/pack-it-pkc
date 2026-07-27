@@ -94,7 +94,7 @@ export function loadPkcForChat(bytes: Uint8Array): PkcStudyDocument {
     // Reject legacy Study v2 that was stored in container v1.
     if (version === 2) {
       throw new Error(
-        "Legacy Study PKC v2 is no longer supported. Re-generate with pack-it-pkc ≥ 1.3.3.",
+        "Legacy Study PKC v2 is no longer supported. Re-generate with pack-it-pkc ≥ 1.2.4.",
       );
     }
     if (typeof peeked.markdown === "string") return pkcDocumentToStudyDoc(peeked);
@@ -130,7 +130,7 @@ export interface AnswerStudyQuestionOptions {
 
 export interface AnswerStudyQuestionResult {
   text: string;
-  mode: "extractive" | "generative" | "fallback" | "no-context";
+  mode: "extractive" | "generative" | "no-context";
   retrievalMode: string;
   /** Diagrams from Study PKC image blocks related to retrieved passages. */
   images?: StudyChatImage[];

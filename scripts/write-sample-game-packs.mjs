@@ -3,7 +3,7 @@
  * Regenerate sample Study PKC game packs under the sibling pkc/packs/ folder.
  * Run from pack-it-pkc after build: npm run write:sample-games
  *
- * Writes Study PKC v3 / container PKC\\x02 packs (pack-it-pkc ≥ 1.3.3).
+ * Writes Study PKC v3 / container PKC\\x02 packs (pack-it-pkc ≥ 1.2.4).
  */
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";

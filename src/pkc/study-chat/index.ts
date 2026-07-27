@@ -15,7 +15,6 @@ export {
   STUDY_CHAT_RAG_SYSTEM_RULES,
   STUDY_CHAT_NO_CONTEXT_FALLBACK,
   STUDY_CHAT_NO_CONTEXT_RULES,
-  buildStudyContextFallbackReply,
   buildStudyRagChatPrompt,
   clampStudyChatReply,
   extractStudyReplyFromContext,

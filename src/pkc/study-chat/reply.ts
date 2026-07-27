@@ -290,21 +290,3 @@ export function buildStudyRagChatPrompt(userQuery: string, contextSnippets: stri
     `<|im_start|>assistant\n`
   );
 }
-
-export function buildStudyContextFallbackReply(
-  snippets: string[],
-  clampOpts?: { maxSentences?: number; maxWords?: number },
-): string {
-  const best = snippets.find((s) => s.trim().length > 24);
-  if (!best) return STUDY_CHAT_NO_CONTEXT_FALLBACK;
-  const clamp = {
-    maxWords: clampOpts?.maxWords ?? STUDY_CHAT_RAG_MAX_WORDS,
-    maxSentences: clampOpts?.maxSentences ?? STUDY_CHAT_RAG_MAX_SENTENCES,
-  };
-  const sentenceWindow = Math.max(4, clamp.maxSentences);
-  const trimmed = best.trim().replace(/\s+/g, " ");
-  const sentences = trimmed.split(/(?<=[.!?])\s+/).filter(Boolean);
-  const quoted = sentences.slice(0, sentenceWindow).join(" ").trim();
-  const charFallback = Math.max(280, clamp.maxWords * 6);
-  return clampStudyChatReply(quoted || trimmed.slice(0, charFallback), clamp);
-}

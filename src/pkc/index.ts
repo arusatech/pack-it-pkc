@@ -198,7 +198,6 @@ export {
   extractStudyReplyFromContext,
   clampStudyChatReply,
   polishStudyChatReply,
-  buildStudyContextFallbackReply,
   formatStudyHtml,
   STUDY_CHAT_RAG_CLAMP,
   STUDY_CHAT_RAG_N_PREDICT,
