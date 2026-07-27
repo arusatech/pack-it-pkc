@@ -1,6 +1,8 @@
 /**
  * Polish study-chat replies for display: restore glued OCR spaces, fix chemistry,
  * strip passage prefixes, then clamp length.
+ *
+ * Preserves paragraph newlines (`\n` after normalizing `\r\n` / `\r`).
  */
 
 import {
@@ -8,6 +10,20 @@ import {
   normalizeIonCharges,
   stripSpuriousChemistryWraps,
 } from "../../pdf/chemistry-normalize.js";
+
+/** Normalize CRLF/CR to LF; keep intentional line breaks. */
+export function normalizeReplyNewlines(text: string): string {
+  return text.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+}
+
+/** Collapse spaces/tabs only; keep `\n` (and limit blank lines). */
+export function collapseHorizontalWhitespace(text: string): string {
+  return text
+    .replace(/[ \t]+/g, " ")
+    .replace(/ *\n[ \t]*/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
 
 /**
  * Dictionary for ungluing OCR text (longest first).
@@ -147,12 +163,15 @@ export function stripPassagePrefix(text: string): string {
 /**
  * Make a study-chat reply readable: same formula cleanup as Blocks → formula,
  * plus strip bad \\ce{prose}, units → \\pu{…}, footnotes.
+ * Keeps paragraph `\n` (after CRLF normalization).
  */
 export function polishStudyChatReply(text: string): string {
   if (!text.trim()) return text;
 
-  let s = joinBrokenIonCharges(text);
-  s = s.replace(/\s+/g, " ").trim();
+  let s = normalizeReplyNewlines(text);
+  s = s.replace(/\bImage\s*\([^)]+\)\s*/gi, "");
+  s = joinBrokenIonCharges(s);
+  s = collapseHorizontalWhitespace(s);
   // Unwrap bad \\ce{prose…} / unclosed \\ce{ before anything else.
   s = stripSpuriousChemistryWraps(s);
   s = stripReproduceFormulaFluff(s);
@@ -168,7 +187,7 @@ export function polishStudyChatReply(text: string): string {
   s = stripSpuriousChemistryWraps(s);
   s = dedupeAdjacentChemistryBlocks(s);
   s = dedupeRepeatedChemistryBlocks(s);
-  s = s.replace(/\s+/g, " ").trim();
+  s = collapseHorizontalWhitespace(s);
   // Never leave a truncated \\ce{Zn(s) + for KaTeX to choke on.
   return dropIncompleteMathLocal(s);
 }
@@ -303,7 +322,7 @@ export function dedupeRepeatedChemistryBlocks(text: string): string {
     cursor = span.end;
   }
   out += text.slice(cursor);
-  return out.replace(/[ \t]{2,}/g, " ").replace(/\s+([.,;:!?])/g, "$1").trim();
+  return collapseHorizontalWhitespace(out.replace(/\s+([.,;:!?])/g, "$1"));
 }
 
 function dropIncompleteMathLocal(text: string): string {
@@ -315,7 +334,7 @@ function dropIncompleteMathLocal(text: string): string {
   s = s.replace(/\$?\\(?:ce|pu)\{(?:[^{}]|\{[^}]*\})*$/g, "").trimEnd();
   s = s.replace(/\$\\(?:ce|pu)\{[^$]*$/g, "").trimEnd();
   s = s.replace(/\s*(?:\+|<-|->|<->)\s*$/g, "").trimEnd();
-  return s.replace(/[ \t]+/g, " ").trim();
+  return collapseHorizontalWhitespace(s);
 }
 
 /** Drop LLM/OCR "Reproduce this formula:" when the body is prose. */

@@ -2,7 +2,11 @@
  * Study RAG reply helpers — extractive + SmolLM2 ChatML prompts.
  */
 
-import { polishStudyChatReply } from "./polish.js";
+import {
+  collapseHorizontalWhitespace,
+  normalizeReplyNewlines,
+  polishStudyChatReply,
+} from "./polish.js";
 import {
   DEFAULT_STUDY_PIPELINE_CONFIG,
   STUDY_RAG_N_PREDICT,
@@ -21,9 +25,12 @@ export const STUDY_CHAT_RAG_SYSTEM_RULES =
   "If the passages do not contain the answer, reply with exactly: " +
   "I couldn't find information about that in the loaded study material. " +
   "Copy the relevant sentence(s) verbatim from the passages — do not paraphrase, invent, or use outside knowledge. " +
+  "Preserve line breaks from the passages when they separate paragraphs or labeled lines. " +
   "Include enough surrounding context from the passage to answer the question. " +
-  "No lists, bullets, or headings. Do not prefix answers with passage numbers like [1]. " +
-  "Keep normal spaces between English words. Write chemistry as one line, e.g. Zn(s) + Cu2+(aq) -> Zn2+(aq) + Cu(s).";
+  "No lists, bullets, or headings unless they appear in the passage. Do not prefix answers with passage numbers like [1]. " +
+  "Never invent labels like Image (p1-b3) or Image(p1-b3). " +
+  "Keep normal spaces between English words. Write chemistry cleanly on its own line when present, " +
+  "e.g. Zn(s) + Cu2+(aq) -> Zn2+(aq) + Cu(s).";
 
 export const STUDY_CHAT_NO_CONTEXT_RULES =
   "You are a study assistant. No matching passages were found in the loaded study file for this question. " +
@@ -46,20 +53,22 @@ export {
   joinBrokenIonCharges,
   stripPassagePrefix,
   dedupeAdjacentChemistryBlocks,
+  normalizeReplyNewlines,
+  collapseHorizontalWhitespace,
 } from "./polish.js";
 
 export function trimChatRepetition(text: string): string {
   const sentences = splitSentencesPreservingMath(text);
   const seen = new Set<string>();
-  const out: string[] = [];
+  const kept: string[] = [];
   for (const s of sentences) {
     const key = normalizeRepetitionKey(s);
     if (!key) continue;
     if (seen.has(key)) break;
     seen.add(key);
-    out.push(s);
+    kept.push(s);
   }
-  return out.join(" ").trim() || text.trim();
+  return joinSentencesPreservingBreaks(text, kept) || text.trim();
 }
 
 function normalizeRepetitionKey(sentence: string): string {
@@ -69,6 +78,35 @@ function normalizeRepetitionKey(sentence: string): string {
     .replace(/\$/g, "")
     .replace(/\s+/g, " ")
     .slice(0, 120);
+}
+
+/** Rejoin sentences using original newline separators when present. */
+function joinSentencesPreservingBreaks(original: string, sentences: string[]): string {
+  if (sentences.length === 0) return "";
+  if (sentences.length === 1) return sentences[0]!.trim();
+
+  let out = sentences[0]!;
+  let searchFrom = 0;
+  for (let i = 1; i < sentences.length; i++) {
+    const prev = sentences[i - 1]!;
+    const next = sentences[i]!;
+    const prevIdx = original.indexOf(prev, searchFrom);
+    const nextIdx =
+      prevIdx >= 0 ? original.indexOf(next, prevIdx + prev.length) : -1;
+    if (prevIdx >= 0 && nextIdx > prevIdx) {
+      const between = original.slice(prevIdx + prev.length, nextIdx);
+      if (/\n/.test(between)) {
+        out += between.replace(/[ \t]*\n[ \t]*/g, "\n").replace(/\n{3,}/g, "\n\n");
+      } else {
+        out += " ";
+      }
+      out += next;
+      searchFrom = nextIdx;
+    } else {
+      out += ` ${next}`;
+    }
+  }
+  return collapseHorizontalWhitespace(out);
 }
 
 /** Sentence split that does not break on '.' inside $…$ / $$…$$. */
@@ -100,7 +138,7 @@ function splitSentencesPreservingMath(text: string): string[] {
         buf += m[0];
         flush();
         i += m[0].length;
-        while (chunk[i] === " ") i++;
+        while (chunk[i] === " " || chunk[i] === "\t") i++;
       } else {
         buf += rest;
         break;
@@ -113,7 +151,7 @@ function splitSentencesPreservingMath(text: string): string[] {
 
 /**
  * Split into tokens for word-count clamping, keeping $…$ / $$…$$ spans atomic
- * so we never cut through \\ce{Zn(s) + …}.
+ * and retaining newline tokens so paragraph breaks survive.
  */
 function tokenizePreservingMath(text: string): string[] {
   const parts = text.split(/(\$\$[\s\S]+?\$\$|\$[^$\n]+\$)/g).filter((p) => p.length > 0);
@@ -126,11 +164,30 @@ function tokenizePreservingMath(text: string): string[] {
       tokens.push(part);
       continue;
     }
-    for (const w of part.split(/\s+/)) {
-      if (w) tokens.push(w);
+    const bits = part.split(/([ \t]+|\n+)/);
+    for (const bit of bits) {
+      if (!bit || /^[ \t]+$/.test(bit)) continue;
+      if (/^\n+$/.test(bit)) {
+        tokens.push(bit.length >= 2 ? "\n\n" : "\n");
+        continue;
+      }
+      tokens.push(bit);
     }
   }
   return tokens;
+}
+
+function joinTokensPreservingNewlines(tokens: string[]): string {
+  let out = "";
+  for (const t of tokens) {
+    if (t === "\n" || t === "\n\n") {
+      out = out.replace(/[ \t]+$/g, "") + t;
+      continue;
+    }
+    if (!out || out.endsWith("\n")) out += t;
+    else out += ` ${t}`;
+  }
+  return collapseHorizontalWhitespace(out);
 }
 
 /** Drop truncated math left by model/clamp (e.g. "$\\ce{Zn(s) +" with no closing). */
@@ -152,7 +209,7 @@ export function dropIncompleteMath(text: string): string {
   // Trailing dangling reaction ops outside math
   s = s.replace(/\s*(?:\+|<-|->|<->)\s*$/g, "").trimEnd();
 
-  return s.replace(/[ \t]+/g, " ").trim();
+  return collapseHorizontalWhitespace(s);
 }
 
 export function clampStudyChatReply(
@@ -163,31 +220,44 @@ export function clampStudyChatReply(
   const maxWords = opts?.maxWords ?? STUDY_CHAT_RAG_MAX_WORDS;
 
   let t = polishStudyChatReply(text);
+  // Cut model dumps that start new lists/sections — do not cut on blank
+  // paragraph breaks (those are intentional and must be preserved).
   for (const re of [
-    /\n\s*\n/,
     /\n\s*(?:\d+[.)]|[-*•])\s/,
     /\n(?:Common|Symptoms|Treatment|Causes)\b/i,
   ]) {
     const idx = t.search(re);
     if (idx > 12) {
-      t = t.slice(0, idx).trim();
+      t = t.slice(0, idx).trimEnd();
       break;
     }
   }
 
   t = trimChatRepetition(t);
-  let out = splitSentencesPreservingMath(t).slice(0, maxSentences).join(" ").trim();
+  const sentences = splitSentencesPreservingMath(t).slice(0, maxSentences);
+  let out = joinSentencesPreservingBreaks(t, sentences);
 
   const tokens = tokenizePreservingMath(out);
-  if (tokens.length > maxWords) {
-    out = tokens.slice(0, maxWords).join(" ");
-    // Never end on a half-open math token (atomic tokens shouldn't, but be safe)
+  const wordTokens = tokens.filter((tok) => tok !== "\n" && tok !== "\n\n");
+  if (wordTokens.length > maxWords) {
+    let count = 0;
+    const kept: string[] = [];
+    for (const tok of tokens) {
+      if (tok === "\n" || tok === "\n\n") {
+        kept.push(tok);
+        continue;
+      }
+      if (count >= maxWords) break;
+      kept.push(tok);
+      count += 1;
+    }
+    out = joinTokensPreservingNewlines(kept);
     out = dropIncompleteMath(out);
-    if (!/[.!?…]$/.test(out) && !/\$$/.test(out)) {
+    if (!/[.!?…]$/.test(out) && !/\$$/.test(out) && !/\n$/.test(out)) {
       const lastEnd = Math.max(out.lastIndexOf("."), out.lastIndexOf("!"), out.lastIndexOf("?"));
       out = lastEnd > 12 ? out.slice(0, lastEnd + 1) : `${out}…`;
     }
-  } else if (out && !/[.!?…]$/.test(out) && !/\$$/.test(out)) {
+  } else if (out && !/[.!?…]$/.test(out) && !/\$$/.test(out) && !/\n$/.test(out)) {
     const lastEnd = Math.max(out.lastIndexOf("."), out.lastIndexOf("!"), out.lastIndexOf("?"));
     out = lastEnd > 12 ? out.slice(0, lastEnd + 1) : `${out}…`;
   }
@@ -223,34 +293,35 @@ export function extractStudyReplyFromContext(
   const charWindow = Math.max(320, clamp.maxWords * 6);
 
   for (const snippet of snippets) {
-    const text = snippet.trim().replace(/\s+/g, " ");
+    // Keep paragraph breaks from the pack; only normalize CR → LF.
+    const text = collapseHorizontalWhitespace(normalizeReplyNewlines(snippet));
     if (!text) continue;
 
     const normalized = normalizeForMatch(text);
     const matchedTerms = terms.filter((t) => normalized.includes(t));
     if (matchedTerms.length === 0) continue;
 
-    const sentences = text.split(/(?<=[.!?])\s+/).filter(Boolean);
+    const sentences = splitSentencesPreservingMath(text);
     const firstMatchIdx = sentences.findIndex((s) =>
       terms.some((t) => normalizeForMatch(s).includes(t)),
     );
 
     if (firstMatchIdx >= 0) {
-      const excerpt = sentences
-        .slice(firstMatchIdx, firstMatchIdx + sentenceWindow)
-        .join(" ")
-        .trim();
+      const excerpt = joinSentencesPreservingBreaks(
+        text,
+        sentences.slice(firstMatchIdx, firstMatchIdx + sentenceWindow),
+      );
       if (excerpt.length > 20) {
         return clampStudyChatReply(excerpt, clamp);
       }
     }
 
     const anchor = matchedTerms[0]!;
-    const idx = normalized.indexOf(anchor);
-    if (idx >= 0) {
-      const start = Math.max(0, text.lastIndexOf(" ", Math.max(0, idx - 60)));
-      const end = Math.min(text.length, idx + charWindow);
-      const excerpt = text.slice(start, end).trim();
+    const lower = text.toLowerCase();
+    const rawIdx = lower.indexOf(anchor);
+    if (rawIdx >= 0) {
+      const start = Math.max(0, text.lastIndexOf(" ", Math.max(0, rawIdx - 60)));
+      const excerpt = text.slice(start, Math.min(text.length, rawIdx + charWindow)).trim();
       if (excerpt.length > 20) {
         return clampStudyChatReply(excerpt, clamp);
       }
@@ -267,7 +338,10 @@ export function buildStudyRagChatPrompt(userQuery: string, contextSnippets: stri
   // Fewer, fuller passages — fuse Top_K is 3; leave room for Smol n_ctx.
   const passageLimits = [900, 700, 500];
   const contextBlock = snippets
-    .map((s, i) => `[${i + 1}] ${s.slice(0, passageLimits[i] ?? 400)}`)
+    .map((s, i) => {
+      const normalized = collapseHorizontalWhitespace(normalizeReplyNewlines(s));
+      return `[${i + 1}] ${normalized.slice(0, passageLimits[i] ?? 400)}`;
+    })
     .join("\n");
 
   if (snippets.length === 0) {
@@ -280,7 +354,9 @@ export function buildStudyRagChatPrompt(userQuery: string, contextSnippets: stri
 
   const userBlock =
     "Use the following passages to answer the question. " +
-    "Copy relevant sentence(s) verbatim when possible.\n\n" +
+    "Copy relevant sentence(s) verbatim when possible. " +
+    "Preserve line breaks from the passages. " +
+    "Do not invent Image (block-id) labels.\n\n" +
     `${contextBlock}\n\n` +
     `Question: ${query}`;
 

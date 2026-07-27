@@ -12,7 +12,7 @@ import { unpackStudyPkc } from "../pack-study.js";
 import { PKC_STUDY_VERSION, type PkcStudyDocument, type RagChunk } from "../study-types.js";
 import { retrieveStudyContext } from "./retrieve.js";
 import type { StudyEmbeddingCache } from "./embed-chunks.js";
-import { resolveStudyChatImages, type StudyChatImage } from "./images.js";
+import { resolveStudyChatImages, passageTextsForAnswer, stripReplyImageArtifacts, type StudyChatImage } from "./images.js";
 import {
   STUDY_CHAT_NO_CONTEXT_FALLBACK,
   STUDY_CHAT_RAG_STOP,
@@ -132,14 +132,31 @@ export interface AnswerStudyQuestionResult {
   text: string;
   mode: "extractive" | "generative" | "no-context";
   retrievalMode: string;
-  /** Diagrams from Study PKC image blocks related to retrieved passages. */
+  /** Diagrams whose OCR overlaps the reply / ranked passages. */
   images?: StudyChatImage[];
+}
+
+function withOverlappingImages(
+  doc: PkcStudyDocument,
+  ranked: Parameters<typeof resolveStudyChatImages>[1],
+  result: AnswerStudyQuestionResult,
+  query: string,
+): AnswerStudyQuestionResult {
+  const text = stripReplyImageArtifacts(result.text);
+  const images = resolveStudyChatImages(doc, ranked, {
+    maxImages: 3,
+    passageText: text,
+    query,
+  });
+  const next = { ...result, text };
+  return images.length ? { ...next, images } : next;
 }
 
 /**
  * Answer a question against a Study PKC document.
  * Extractive-first; generative only when retrieval is on-topic.
  * Off-topic queries return {@link STUDY_CHAT_NO_CONTEXT_FALLBACK} (no hallucination).
+ * Figures are attached via OCR overlap with the reply/snippets — never dumped into text.
  */
 export async function answerStudyQuestion(
   opts: AnswerStudyQuestionOptions,
@@ -176,25 +193,23 @@ export async function answerStudyQuestion(
     };
   }
 
-  const images = resolveStudyChatImages(opts.doc, ranked);
-  const withImages = <T extends AnswerStudyQuestionResult>(result: T): T =>
-    images.length ? { ...result, images } : result;
-
-  // Figures are often attached via same-page fallback while the ranked hit was
-  // prose — fold “text in image” (OCR/caption) into the RAG context so Daniell
-  // cell diagrams contribute equations/labels, not only the PNG.
-  const imageOcrSnippets = images
-    .map((img) => (img.ocrText ?? "").trim())
-    .filter((t) => t.length > 12);
-  const answerSnippets = mergeUniqueSnippets(imageOcrSnippets, snippets);
+  const answerSnippets = passageTextsForAnswer(opts.doc, ranked);
+  if (!answerSnippets.length) {
+    // Image OCR may have ranked, but replies come from prose/formula only.
+    return {
+      text: STUDY_CHAT_NO_CONTEXT_FALLBACK,
+      mode: "no-context",
+      retrievalMode,
+    };
+  }
 
   const extractive = extractStudyReplyFromContext(q, answerSnippets, replyClamp);
   if (extractive) {
-    return withImages({
-      text: appendMissingImageOcr(extractive, images),
+    return withOverlappingImages(opts.doc, ranked, {
+      text: extractive,
       mode: "extractive",
       retrievalMode,
-    });
+    }, q);
   }
 
   // No verbatim excerpt — only generate when retrieval is confidently on-topic.
@@ -204,19 +219,19 @@ export async function answerStudyQuestion(
     minLexicalOverlap: pipeline.minLexicalOverlap,
   });
   if (!gate.relevant) {
-    return withImages({
+    return {
       text: STUDY_CHAT_NO_CONTEXT_FALLBACK,
       mode: "no-context",
       retrievalMode: "no-match",
-    });
+    };
   }
 
   if (!opts.provider) {
-    return withImages({
+    return {
       text: STUDY_CHAT_NO_CONTEXT_FALLBACK,
       mode: "no-context",
       retrievalMode,
-    });
+    };
   }
 
   const chatModelId = opts.chatModelId || getActiveModelId();
@@ -248,56 +263,23 @@ export async function answerStudyQuestion(
     }
 
     if (!cleaned) {
-      return withImages({
+      return {
         text: STUDY_CHAT_NO_CONTEXT_FALLBACK,
         mode: "no-context",
         retrievalMode,
-      });
+      };
     }
 
-    return withImages({
-      text: appendMissingImageOcr(cleaned, images),
+    return withOverlappingImages(opts.doc, ranked, {
+      text: cleaned,
       mode: "generative",
       retrievalMode,
-    });
+    }, q);
   } catch {
-    return withImages({
+    return {
       text: STUDY_CHAT_NO_CONTEXT_FALLBACK,
       mode: "no-context",
       retrievalMode,
-    });
+    };
   }
-}
-
-function mergeUniqueSnippets(preferred: string[], rest: string[]): string[] {
-  const out: string[] = [];
-  const seen = new Set<string>();
-  for (const s of [...preferred, ...rest]) {
-    const key = s.replace(/\s+/g, " ").trim().toLowerCase().slice(0, 160);
-    if (!key || seen.has(key)) continue;
-    seen.add(key);
-    out.push(s);
-  }
-  return out;
-}
-
-/** If the reply never quoted figure OCR, append it so equations/labels aren't lost. */
-function appendMissingImageOcr(
-  reply: string,
-  images: StudyChatImage[],
-): string {
-  const base = reply.trim();
-  if (!base || !images.length) return reply;
-  const hay = base.toLowerCase().replace(/\s+/g, " ");
-  const missing: string[] = [];
-  for (const img of images) {
-    const ocr = (img.ocrText ?? "").trim();
-    if (ocr.length < 12) continue;
-    const needle = ocr.toLowerCase().replace(/\s+/g, " ").slice(0, 48);
-    if (needle && hay.includes(needle)) continue;
-    // Avoid dumping huge OCR walls — keep a useful excerpt.
-    missing.push(ocr.length > 600 ? `${ocr.slice(0, 600).trim()}…` : ocr);
-  }
-  if (!missing.length) return reply;
-  return `${base}\n\n${missing.join("\n\n")}`;
 }

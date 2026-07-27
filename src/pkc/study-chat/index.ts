@@ -43,6 +43,10 @@ export {
 } from "./embed-chunks.js";
 export {
   resolveStudyChatImages,
+  ocrOverlapsPassage,
+  ocrOverlapPhrases,
+  passageTextsForAnswer,
+  stripReplyImageArtifacts,
   type StudyChatImage,
 } from "./images.js";
 export {

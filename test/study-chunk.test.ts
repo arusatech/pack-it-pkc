@@ -52,27 +52,51 @@ describe("Smol RAG defaults", () => {
 const bbox = { x: 0, y: 0, w: 10, h: 10 };
 
 describe("textsForStudyBlock + chunkStudyBlocks (all kinds → RAG)", () => {
-  it("indexes image OCR/caption for BGE/USearch", () => {
+  it("indexes image ocrText only (never content Image labels)", () => {
     const image: StudyBlock = {
       id: "img1",
       page: 0,
       kind: "image",
       title: "Galvanic cell",
-      content: "Zn | Zn2+ || Cu2+ | Cu",
+      content: "Image (p1-b3)\n\nZn | Zn2+ || Cu2+ | Cu",
       ocrText: "Zn | Zn2+ || Cu2+ | Cu",
       assetId: "asset-img1",
       bbox,
     };
     const texts = textsForStudyBlock(image);
-    expect(texts.some((t) => /Zn/.test(t))).toBe(true);
-    expect(texts.some((t) => /Galvanic/.test(t))).toBe(true);
-    // OCR must not be emitted as a second unit when already merged into content.
-    expect(texts.filter((t) => t === image.ocrText).length).toBeLessThanOrEqual(1);
+    expect(texts).toEqual(["Zn | Zn2+ || Cu2+ | Cu"]);
+    expect(texts.join(" ")).not.toMatch(/Image\s*\(/);
 
     const chunks = chunkStudyBlocks([image]);
     expect(chunks.length).toBeGreaterThan(0);
     expect(chunks.every((c) => c.kind === "image" && c.blockId === "img1")).toBe(true);
     expect(chunks.some((c) => /Zn/.test(c.text))).toBe(true);
+    expect(chunks.every((c) => !/Image\s*\(/.test(c.text))).toBe(true);
+  });
+
+  it("skips image blocks with empty ocrText", () => {
+    const image: StudyBlock = {
+      id: "img-empty",
+      page: 0,
+      kind: "image",
+      content: "Image (p1-b9)\n\ncaption only",
+      assetId: "asset-x",
+      bbox,
+    };
+    expect(textsForStudyBlock(image)).toEqual([]);
+    expect(chunkStudyBlocks([image])).toEqual([]);
+  });
+
+  it("indexes formula content only (not title)", () => {
+    const formula: StudyBlock = {
+      id: "f1",
+      page: 0,
+      kind: "formula",
+      title: "Water",
+      content: "H2O",
+      bbox,
+    };
+    expect(textsForStudyBlock(formula)).toEqual(["H2O"]);
   });
 
   it("indexes qa, math, formula, and table text", () => {
@@ -154,7 +178,8 @@ describe("toStudyBlock maps OCR and table rows", () => {
     expect(study.ocrText).toMatch(/Anode Zinc/);
     expect(study.content).toMatch(/Figure caption/);
     expect(study.content).toMatch(/Anode Zinc/);
-    expect(textsForStudyBlock(study).join(" ")).toMatch(/Anode Zinc/);
+    // Indexing uses ocrText only (not content/title).
+    expect(textsForStudyBlock(study)).toEqual(["Anode Zinc cathode Copper"]);
 
     const assets: import("../src/pkc/study-types.js").StudyAsset[] = [];
     const byHash = new Map<string, string>();
@@ -183,8 +208,8 @@ describe("toStudyBlock maps OCR and table rows", () => {
   });
 });
 
-describe("resolveStudyChatImages prefers image-kind retrieval hits", () => {
-  it("attaches the figure whose OCR chunk ranked first", () => {
+describe("resolveStudyChatImages attaches by OCR overlap", () => {
+  it("attaches the figure when passage overlaps ocrText", () => {
     const pngA = new TextEncoder().encode("AAA");
     const pngB = new TextEncoder().encode("BBB");
     const doc: PkcStudyDocument = {
@@ -198,27 +223,28 @@ describe("resolveStudyChatImages prefers image-kind retrieval hits", () => {
           id: "img-a",
           page: 0,
           kind: "image",
-          content: "Zn anode",
-          ocrText: "Zn anode",
+          content: "Image (img-a)\n\nZn anode diagram",
+          ocrText: "Fig. 2.1: Daniell cell having electrodes of zinc and copper",
           assetId: "a1",
           bbox,
         },
         {
           id: "img-b",
-          page: 1,
+          page: 0,
           kind: "image",
-          content: "unrelated",
+          content: "Image (img-b)\n\nunrelated",
+          ocrText: "Salt bridge cathode anode when voltage is applied",
           assetId: "b1",
           bbox,
         },
       ],
       chunks: [
         {
-          chunkId: "img-a_c0",
-          blockId: "img-a",
+          chunkId: "text_c0",
+          blockId: "t1",
           page: 0,
-          kind: "image",
-          text: "Zn anode",
+          kind: "text",
+          text: "See Fig. 2.1: Daniell cell having electrodes of zinc and copper dipping in solutions.",
         },
       ],
       flashCards: [],
@@ -239,11 +265,94 @@ describe("resolveStudyChatImages prefers image-kind retrieval hits", () => {
       },
     };
 
-    const images = resolveStudyChatImages(doc, [
-      { chunkId: "img-a_c0", text: "Zn anode", score: 0.9 },
-    ]);
+    const passage =
+      "See Fig. 2.1: Daniell cell having electrodes of zinc and copper dipping in solutions.";
+    const images = resolveStudyChatImages(
+      doc,
+      [{ chunkId: "text_c0", text: passage, score: 0.9 }],
+      3,
+      passage,
+    );
     expect(images).toHaveLength(1);
     expect(images[0]!.blockId).toBe("img-a");
     expect(images[0]!.src).toContain("base64");
+  });
+
+  it("does not attach unrelated same-page figures without OCR overlap", () => {
+    const pngA = new TextEncoder().encode("AAA");
+    const pngB = new TextEncoder().encode("BBB");
+    const doc: PkcStudyDocument = {
+      version: PKC_STUDY_VERSION,
+      title: "t",
+      source: "s",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      markdown: "",
+      blocks: [
+        {
+          id: "img-a",
+          page: 1,
+          kind: "image",
+          content: "Image (p1-b3)",
+          ocrText: "Fig. 2.1: Daniell cell having electrodes of zinc and copper",
+          assetId: "a1",
+          bbox,
+        },
+        {
+          id: "img-b",
+          page: 1,
+          kind: "image",
+          content: "Image (p1-b4)",
+          ocrText: "When E_ext is less than 1.1 V electrons flow from Zn to Cu",
+          assetId: "b1",
+          bbox,
+        },
+      ],
+      chunks: [
+        {
+          chunkId: "text_c0",
+          blockId: "t1",
+          page: 1,
+          kind: "text",
+          text: "A galvanic cell converts chemical energy into electrical energy without showing a figure caption.",
+        },
+        {
+          chunkId: "img-b_c0",
+          blockId: "img-b",
+          page: 1,
+          kind: "image",
+          text: "When E_ext is less than 1.1 V electrons flow from Zn to Cu",
+        },
+      ],
+      flashCards: [],
+      mcqs: [],
+      assets: [
+        { id: "a1", mimeType: "image/png", data: pngA },
+        { id: "b1", mimeType: "image/png", data: pngB },
+      ],
+      games: [],
+      models: { chat: null },
+      stats: {
+        blockCount: 2,
+        chunkCount: 2,
+        assetCount: 2,
+        flashCardCount: 0,
+        mcqCount: 0,
+        gameCount: 0,
+      },
+    };
+
+    const passage =
+      "A galvanic cell converts chemical energy into electrical energy without showing a figure caption.";
+    // Image chunk is ranked (would previously self-match) — must NOT attach without passage overlap.
+    const images = resolveStudyChatImages(
+      doc,
+      [
+        { chunkId: "text_c0", text: passage, score: 0.9 },
+        { chunkId: "img-b_c0", text: "When E_ext is less than 1.1 V electrons flow from Zn to Cu", score: 0.85 },
+      ],
+      3,
+      passage,
+    );
+    expect(images).toEqual([]);
   });
 });

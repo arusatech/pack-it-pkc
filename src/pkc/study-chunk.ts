@@ -133,8 +133,12 @@ function uniqNonEmpty(parts: Array<string | undefined | null>): string[] {
  * Extract RAG-indexable text units from any study block.
  *
  * Architecture rule: **every block that yields text is chunked → BGE-embedded → USearch**.
- * Kind-specific shaping (QA pair, formula atom, image OCR+caption, table markdown)
- * lives here. Unknown / future kinds fall through to `title` + `content`.
+ * Index fields by kind:
+ * - text / heading / list → `content`
+ * - image → `ocrText` only (never `content`, which may contain host junk like `Image (p1-b3)`)
+ * - formula / math → `content`
+ * - qa → question + answer
+ * - table → `content` (title when useful)
  *
  * Do not maintain a hard allow-list of kinds for indexing — only skip when empty.
  */
@@ -147,13 +151,12 @@ export function textsForStudyBlock(block: StudyBlock): string[] {
     }
     case "formula":
     case "math": {
-      // Keep expressions atomic (do not sentence-split).
-      return uniqNonEmpty([block.title ? `${block.title}\n${block.content}` : block.content]);
+      // Keep expressions atomic (do not sentence-split). Content only.
+      return uniqNonEmpty([block.content]);
     }
     case "image": {
-      // `content` already merges caption + OCR in toStudyBlock — do not also
-      // emit `ocrText` or the same reaction is indexed (and retrieved) twice.
-      return uniqNonEmpty([block.title, block.content]);
+      // Index OCR only — skip when empty (do not fall back to content/title).
+      return uniqNonEmpty([block.ocrText]);
     }
     case "table": {
       return uniqNonEmpty([block.title, block.content]);
