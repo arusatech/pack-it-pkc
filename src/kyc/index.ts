@@ -67,7 +67,13 @@ export { genericIdParser } from "./parse/generic-id.js";
 
 export { OnnxFaceMatchProvider, type OnnxFaceMatchProviderOptions } from "./face/face-match-provider.js";
 export { OnnxBackgroundRemovalProvider } from "./face/background-removal-provider.js";
-export { ensureOnnxSession, clearOnnxSessionCache, type EnsureOnnxSessionOptions } from "./face/onnx-runtime.js";
+export {
+  ensureOnnxSession,
+  clearOnnxSessionCache,
+  configureBrowserOrtWasm,
+  BROWSER_ORT_WASM_PATHS,
+  type EnsureOnnxSessionOptions,
+} from "./face/onnx-runtime.js";
 
 export { calculateKycConfidenceScore } from "./score.js";
 

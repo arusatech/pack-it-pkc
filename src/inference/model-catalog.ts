@@ -107,7 +107,7 @@ export function createModelCatalog(): ModelCatalogEntry[] {
       size: 4_928_307,
       status: "available",
       description: "KYC: removes/flattens background behind a selfie or document photo before face matching",
-      url: "https://huggingface.co/onnx-community/u2netp/resolve/main/onnx/model.onnx", // ⚠️ verify at integration time; briaai/RMBG-1.4 is a non-commercial-only alternative
+      url: "https://huggingface.co/onnx-community/u2netp/resolve/main/onnx/model.onnx", // Node/CLI fallback; browser loads /models/u2netp.onnx via resolveOnnxModelUrl()
       runtime: "onnx",
       fileExt: "onnx",
     },
@@ -126,6 +126,32 @@ export function modelUrlForId(
   catalog: ModelCatalogEntry[] = createModelCatalog(),
 ): string | undefined {
   return getModelById(modelId, catalog)?.url;
+}
+
+/**
+ * Same-origin ONNX path for browser/Capacitor hosts that copy weights to `public/models/`.
+ * Avoids HuggingFace CORS and matches annadata-app `scripts/download-models.cjs`.
+ */
+export function sameOriginOnnxUrl(modelId: string): string {
+  return `/models/${modelId}.onnx`;
+}
+
+function isBrowserRuntime(): boolean {
+  return typeof window !== "undefined" && typeof document !== "undefined";
+}
+
+/**
+ * Browser: load `/models/<id>.onnx` (host-bundled).
+ * Node: keep catalog HuggingFace (or other) URLs for CLI/cache downloads.
+ */
+export function resolveOnnxModelUrl(
+  modelId: string,
+  catalog: ModelCatalogEntry[] = createModelCatalog(),
+): string | undefined {
+  if (isBrowserRuntime()) {
+    return sameOriginOnnxUrl(modelId);
+  }
+  return modelUrlForId(modelId, catalog);
 }
 
 export function isChatCapableModel(modelId: string): boolean {

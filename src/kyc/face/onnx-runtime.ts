@@ -11,10 +11,41 @@
  */
 
 import { downloadModel, type DownloadModelOptions, type DownloadProgress } from "../../inference/download-model.js";
-import { modelUrlForId } from "../../inference/model-catalog.js";
+import { resolveOnnxModelUrl } from "../../inference/model-catalog.js";
 
 function isNodeRuntime(): boolean {
   return typeof process !== "undefined" && !!process.versions?.node;
+}
+
+function isBrowserRuntime(): boolean {
+  return typeof window !== "undefined" && typeof document !== "undefined";
+}
+
+/**
+ * Point only the .wasm binaries to same-origin `/ort-wasm/` (no CORS).
+ * .mjs loader files must NOT live in public/ — Vite rejects public/ ES module imports.
+ * Hosts (e.g. annadata-app `scripts/copy-ort-wasm.cjs`) copy these files next to the app.
+ */
+export const BROWSER_ORT_WASM_PATHS = {
+  "ort-wasm-simd-threaded.wasm": "/ort-wasm/ort-wasm-simd-threaded.wasm",
+  "ort-wasm-simd-threaded.jsep.wasm": "/ort-wasm/ort-wasm-simd-threaded.jsep.wasm",
+  "ort-wasm-simd-threaded.asyncify.wasm": "/ort-wasm/ort-wasm-simd-threaded.asyncify.wasm",
+} as const;
+
+type OrtWasmEnv = {
+  env?: {
+    wasm?: {
+      wasmPaths?: unknown;
+    };
+  };
+};
+
+/** Idempotent: set wasmPaths once unless the host already configured them. */
+export function configureBrowserOrtWasm(ort: OrtWasmEnv): void {
+  if (!isBrowserRuntime()) return;
+  const wasm = ort.env?.wasm;
+  if (!wasm || wasm.wasmPaths) return;
+  wasm.wasmPaths = { ...BROWSER_ORT_WASM_PATHS };
 }
 
 // onnxruntime-web's types are only needed structurally here; avoid a hard type-only import
@@ -36,11 +67,8 @@ export interface EnsureOnnxSessionOptions {
  * Ensure a catalog ONNX model is available locally and return a cached inference session.
  *
  * Node: the on-device cached file is read back and handed to onnxruntime-web as bytes.
- * Browser/Capacitor: onnxruntime-web is handed the catalog URL and fetches it itself —
- * `downloadModel()` still runs first for its on-device cache/manifest bookkeeping, but wiring
- * that cached copy into onnxruntime-web's own load path (vs. a fresh fetch) is not done in this
- * pass; a natural follow-up is a generic cross-backend byte read-back helper in
- * `download-model.ts`.
+ * Browser/Capacitor: prefer same-origin `/models/<id>.onnx` (host copies weights there) and
+ * point ORT WASM at `/ort-wasm/`. `downloadModel()` still runs for cache/manifest bookkeeping.
  */
 export async function ensureOnnxSession(
   modelId: string,
@@ -51,15 +79,20 @@ export async function ensureOnnxSession(
 
   const promise = (async () => {
     const ort = await import("onnxruntime-web");
-    const info = await downloadModel(modelId, { ...options.download, onProgress: options.onProgress });
+    configureBrowserOrtWasm(ort);
+    const url = options.download?.url ?? resolveOnnxModelUrl(modelId);
+    const info = await downloadModel(modelId, {
+      ...options.download,
+      url,
+      onProgress: options.onProgress,
+    });
 
     if (isNodeRuntime()) {
       const { readFile } = await import("node:fs/promises");
       const bytes = new Uint8Array(await readFile(info.path));
       return (await ort.InferenceSession.create(bytes)) as unknown as OrtInferenceSession;
     }
-    const url = modelUrlForId(modelId) ?? info.path;
-    return (await ort.InferenceSession.create(url)) as unknown as OrtInferenceSession;
+    return (await ort.InferenceSession.create(url ?? info.path)) as unknown as OrtInferenceSession;
   })();
 
   sessionCache.set(modelId, promise);

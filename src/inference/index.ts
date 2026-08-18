@@ -20,6 +20,8 @@ export {
   createModelCatalog,
   getModelById,
   modelUrlForId,
+  sameOriginOnnxUrl,
+  resolveOnnxModelUrl,
   isChatCapableModel,
   listModels,
   type ModelCatalogEntry,
