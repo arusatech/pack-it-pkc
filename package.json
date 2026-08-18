@@ -30,14 +30,14 @@
       }
     },
     "./inference/local-llm": {
-      "types": "./dist/inference/hybrid-capacitor-provider.d.ts",
+      "types": "./dist/inference/local-llm.d.ts",
       "import": {
-        "types": "./dist/inference/hybrid-capacitor-provider.d.ts",
-        "default": "./dist/inference/hybrid-capacitor-provider.js"
+        "types": "./dist/inference/local-llm.d.ts",
+        "default": "./dist/inference/local-llm.js"
       },
       "require": {
-        "types": "./dist/inference/hybrid-capacitor-provider.d.cts",
-        "default": "./dist/inference/hybrid-capacitor-provider.cjs"
+        "types": "./dist/inference/local-llm.d.cts",
+        "default": "./dist/inference/local-llm.cjs"
       }
     },
     "./pdf/editor": {

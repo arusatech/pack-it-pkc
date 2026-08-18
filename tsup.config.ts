@@ -31,7 +31,7 @@ export default defineConfig({
   entry: {
     index: "src/index.ts",
     "inference/capacitor-provider": "src/inference/capacitor-provider.ts",
-    "inference/hybrid-capacitor-provider": "src/inference/hybrid-capacitor-provider.ts",
+    "inference/local-llm": "src/inference/hybrid-capacitor-provider.ts",
     "pdf/editor": "src/pdf/editor.ts",
     "assets/manifest": "src/assets/manifest.ts",
     kyc: "src/kyc/index.ts",
