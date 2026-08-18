@@ -3,7 +3,6 @@ import type {
   CompletionOptions,
   GgufInferenceProvider,
   LoadModelOptions,
-  VisionRequest,
 } from "./types.js";
 
 type LlamaContextLike = {
@@ -136,13 +135,5 @@ export class CapacitorGgufProvider implements GgufInferenceProvider {
     const result = await this.context.embedding(trimmed);
     if (!result?.embedding?.length) throw new Error("Empty embedding from runtime.");
     return result.embedding;
-  }
-
-  async describeImage(_request: VisionRequest): Promise<string | null> {
-    return null;
-  }
-
-  async describeDocument(request: VisionRequest): Promise<string | null> {
-    return this.describeImage(request);
   }
 }

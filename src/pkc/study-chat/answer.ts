@@ -203,17 +203,9 @@ export async function answerStudyQuestion(
     };
   }
 
-  const extractive = extractStudyReplyFromContext(q, answerSnippets, replyClamp);
-  if (extractive) {
-    return withOverlappingImages(opts.doc, ranked, {
-      text: extractive,
-      mode: "extractive",
-      retrievalMode,
-    }, q);
-  }
-
-  // No verbatim excerpt — only generate when retrieval is confidently on-topic.
-  // Never dump unrelated passages (that caused electrochemistry "answers" for Pythagoras).
+  // Relevance gate applies to BOTH extractive and generative paths.
+  // Without this, off-topic queries (e.g. "python fibonacci" on electrochemistry PKC)
+  // get an extractive snippet that happens to share a common token ("code" in "anode").
   const gate = relevance ?? assessStudyRetrievalRelevance(q, ranked, {
     minVectorScore: pipeline.minVectorScore,
     minLexicalOverlap: pipeline.minLexicalOverlap,
@@ -224,6 +216,15 @@ export async function answerStudyQuestion(
       mode: "no-context",
       retrievalMode: "no-match",
     };
+  }
+
+  const extractive = extractStudyReplyFromContext(q, answerSnippets, replyClamp);
+  if (extractive) {
+    return withOverlappingImages(opts.doc, ranked, {
+      text: extractive,
+      mode: "extractive",
+      retrievalMode,
+    }, q);
   }
 
   if (!opts.provider) {

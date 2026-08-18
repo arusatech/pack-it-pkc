@@ -1,7 +1,7 @@
 {
   "name": "@annadata/pack-it-pkc",
-  "version": "1.2.6",
-  "description": "Convert documents to Study PKC v3: MuPDF chunking → binary assets → executor BGE/USearch → SmolLM2",
+  "version": "1.3.0",
+  "description": "Convert documents to Study PKC v3 + offline KYC. On-device chat via Apple Intelligence / Gemini Nano (BGE embeddings, SmolLM fallback).",
   "type": "module",
   "main": "./dist/index.cjs",
   "module": "./dist/index.js",
@@ -29,6 +29,17 @@
         "default": "./dist/inference/capacitor-provider.cjs"
       }
     },
+    "./inference/local-llm": {
+      "types": "./dist/inference/hybrid-capacitor-provider.d.ts",
+      "import": {
+        "types": "./dist/inference/hybrid-capacitor-provider.d.ts",
+        "default": "./dist/inference/hybrid-capacitor-provider.js"
+      },
+      "require": {
+        "types": "./dist/inference/hybrid-capacitor-provider.d.cts",
+        "default": "./dist/inference/hybrid-capacitor-provider.cjs"
+      }
+    },
     "./pdf/editor": {
       "types": "./dist/pdf/editor.d.ts",
       "import": {
@@ -52,7 +63,18 @@
         "default": "./dist/assets/manifest.cjs"
       }
     },
-    "./assets/*": "./dist/assets/*"
+    "./assets/*": "./dist/assets/*",
+    "./kyc": {
+      "types": "./dist/kyc.d.ts",
+      "import": {
+        "types": "./dist/kyc.d.ts",
+        "default": "./dist/kyc.js"
+      },
+      "require": {
+        "types": "./dist/kyc.d.cts",
+        "default": "./dist/kyc.cjs"
+      }
+    }
   },
   "files": [
     "dist",
@@ -83,11 +105,15 @@
     "llama-cpp-pro",
     "markitdown",
     "capacitor",
-    "pwa"
+    "pwa",
+    "local-llm",
+    "kyc",
+    "onnx"
   ],
   "author": "Mr. Yakub Mohammad <yakub@annadata.ai>",
   "license": "MIT",
   "dependencies": {
+    "@zxing/library": "^0.21.3",
     "chardet": "^2.1.0",
     "cheerio": "^1.1.0",
     "chess.js": "^1.4.0",
@@ -100,6 +126,8 @@
     "mammoth": "^1.9.0",
     "mupdf": "^1.28.0",
     "music-metadata": "^11.0.3",
+    "onnxruntime-web": "^1.20.1",
+    "tesseract.js": "^5.1.1",
     "turndown": "^7.2.0",
     "usearch": "^2.26.0",
     "xlsx": "^0.18.5",
@@ -110,10 +138,14 @@
   },
   "peerDependencies": {
     "@capacitor/filesystem": ">=6.0.0",
+    "@capacitor/local-llm": ">=1.0.0",
     "llama-cpp-pro": ">=0.2.0"
   },
   "peerDependenciesMeta": {
     "@capacitor/filesystem": {
+      "optional": true
+    },
+    "@capacitor/local-llm": {
       "optional": true
     },
     "llama-cpp-pro": {

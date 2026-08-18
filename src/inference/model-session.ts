@@ -15,7 +15,7 @@ import {
   createModelCatalog,
 } from "./model-catalog.js";
 import { explainModelFailure } from "./model-errors.js";
-import type { GgufInferenceProvider } from "./types.js";
+import { SYSTEM_LOCAL_LLM_CHAT_ID, type GgufInferenceProvider } from "./types.js";
 
 const ACTIVE_MODEL_STORAGE_KEY = "pack-it-pkc:active-model-id";
 
@@ -81,6 +81,22 @@ export async function ensureModelReady(
   options: EnsureModelReadyOptions = {},
 ): Promise<{ modelId: string; path: string }> {
   const requireChat = options.requireChatCapable !== false;
+
+  if (requireChat && provider.skipChatGgufDownload) {
+    options.onStatus?.("Using on-device system LLM (Apple Intelligence / Gemini Nano)…");
+    try {
+      await provider.loadModel({
+        modelPath: "",
+        modelId: SYSTEM_LOCAL_LLM_CHAT_ID,
+      });
+    } catch (err) {
+      throw new Error(explainModelFailure(SYSTEM_LOCAL_LLM_CHAT_ID, err, "load"));
+    }
+    loadedModelId = SYSTEM_LOCAL_LLM_CHAT_ID;
+    options.onStatus?.("System LLM ready");
+    return { modelId: SYSTEM_LOCAL_LLM_CHAT_ID, path: "" };
+  }
+
   if (requireChat && !isChatCapableModel(modelId)) {
     throw new Error(
       `Model '${modelId}' is not chat-capable. Choose a chat model (e.g. ${SMOL_CHAT_MODEL_ID}).`,

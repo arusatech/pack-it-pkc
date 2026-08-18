@@ -87,3 +87,20 @@ declare module "llama-cpp-pro" {
   export { LlamaCpp };
   export default LlamaCpp;
 }
+
+declare module "@capacitor/local-llm" {
+  export type LLMAvailability = "available" | "unavailable" | "notready" | "downloadable";
+
+  export const LocalLLM: {
+    systemAvailability(): Promise<{ status: LLMAvailability }>;
+    download(): Promise<void>;
+    prompt(options: {
+      sessionId?: string;
+      instructions?: string;
+      prompt: string;
+      options?: { temperature?: number; maximumOutputTokens?: number };
+    }): Promise<{ text: string }>;
+    endSession(options: { sessionId: string }): Promise<void>;
+    warmup(options: { sessionId?: string; promptPrefix?: string }): Promise<void>;
+  };
+}

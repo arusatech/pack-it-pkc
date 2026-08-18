@@ -5,7 +5,9 @@ export type {
   ChatMessage,
   CompletionOptions,
   LoadModelOptions,
+  InferencePlatform,
 } from "./types.js";
+export { SYSTEM_LOCAL_LLM_CHAT_ID } from "./types.js";
 
 export {
   DEFAULT_OFFLINE_MODEL_ID,

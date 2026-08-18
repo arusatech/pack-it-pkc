@@ -38,7 +38,7 @@ export const STUDY_CHAT_NO_CONTEXT_RULES =
   "Do not invent facts or guess. No lists or headings.";
 
 export const STUDY_CHAT_NO_CONTEXT_FALLBACK =
-  "I couldn't find information about that in the loaded study material.";
+  "I appreciate your question! However, this topic doesn't appear to be covered in the loaded study material. Try asking about something from this PKC, or load a different study pack.";
 
 export const STUDY_CHAT_RAG_STOP: string[] = [
   "<|im_end|>",

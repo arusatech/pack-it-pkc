@@ -66,8 +66,13 @@ function sanitizeModelId(modelId: string): string {
   return modelId.replace(/[^a-zA-Z0-9._-]/g, "_");
 }
 
+/** File extension for a catalog model — `gguf` unless the entry declares otherwise (e.g. ONNX vision models). */
+function extensionForModelId(modelId: string): string {
+  return getModelById(modelId)?.fileExt ?? "gguf";
+}
+
 function pathForModelId(modelId: string): string {
-  return `${MODELS_DIR}/${sanitizeModelId(modelId)}.gguf`;
+  return `${MODELS_DIR}/${sanitizeModelId(modelId)}.${extensionForModelId(modelId)}`;
 }
 
 function isBrowserOpfsAvailable(): boolean {
@@ -649,7 +654,7 @@ async function downloadToNode(
   const { mkdir, stat } = await import("node:fs/promises");
 
   const dir = await nodeCacheDir();
-  const path = targetPath ?? join(dir, `${sanitizeModelId(modelId)}.gguf`);
+  const path = targetPath ?? join(dir, `${sanitizeModelId(modelId)}.${extensionForModelId(modelId)}`);
   const manifest = await readNodeManifest();
 
   // Reuse file on disk even if the manifest entry is missing.
@@ -847,7 +852,7 @@ export async function listDownloadedModels(): Promise<DownloadedModelInfo[]> {
     const dir = await nodeCacheDir();
     for (const entry of createModelCatalog()) {
       if (manifest[entry.id]) continue;
-      const path = join(dir, `${sanitizeModelId(entry.id)}.gguf`);
+      const path = join(dir, `${sanitizeModelId(entry.id)}.${entry.fileExt ?? "gguf"}`);
       try {
         const info = await stat(path);
         if (info.isFile() && info.size > 0) {
@@ -900,7 +905,7 @@ export async function getModelLocalPath(modelId: string): Promise<string | null>
   if (isNodeRuntime()) {
     const { join } = await import("node:path");
     const { stat } = await import("node:fs/promises");
-    const path = join(await nodeCacheDir(), `${sanitizeModelId(modelId)}.gguf`);
+    const path = join(await nodeCacheDir(), `${sanitizeModelId(modelId)}.${extensionForModelId(modelId)}`);
     try {
       const info = await stat(path);
       if (info.isFile() && info.size > 0) return path;

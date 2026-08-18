@@ -40,12 +40,22 @@ export type LoadModelOptions = {
   onProgress?: (progress: number) => void;
 };
 
+export type InferencePlatform = "capacitor" | "local-llm" | "hybrid";
+
+/** Sentinel id when chat is the OS model (Apple Intelligence / Gemini Nano), not a GGUF. */
+export const SYSTEM_LOCAL_LLM_CHAT_ID = "system-local-llm" as const;
+
 /**
- * Platform-agnostic GGUF inference (replaces ONNX/OpenAI for on-device vision & text).
- * Implementation: CapacitorGgufProvider via llama-cpp-pro (desktop, iOS, Android, PWA).
+ * Platform-agnostic inference for on-device chat + GGUF embeddings.
+ * Chat may be CapacitorGgufProvider (SmolLM) or Capacitor Local LLM (Apple Intelligence / Gemini Nano).
  */
 export interface GgufInferenceProvider {
-  readonly platform: "capacitor";
+  readonly platform: InferencePlatform;
+  /**
+   * When true, `ensureModelReady` skips downloading SmolLM and does not load a chat GGUF.
+   * Used when Apple Intelligence / Gemini Nano is ready. Embeddings still use BGE GGUF.
+   */
+  readonly skipChatGgufDownload?: boolean;
 
   loadModel(options: LoadModelOptions): Promise<void>;
   unloadModel?(contextId?: number): Promise<void>;

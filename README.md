@@ -2,13 +2,42 @@
 
 [![Actions Status](https://github.com/arusatech/pack-it-pkc/workflows/CI/badge.svg)](https://github.com/arusatech/pack-it-pkc/actions)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://opensource.org/licenses/MIT)
-[![npm](https://img.shields.io/npm/v/pack-it-pkc.svg)](https://www.npmjs.com/package/@annadata/pack-it-pkc/)
+[![npm](https://img.shields.io/npm/v/@annadata/pack-it-pkc.svg)](https://www.npmjs.com/package/@annadata/pack-it-pkc/)
 [![Support: ANNADATA.AI](https://img.shields.io/badge/AI-ANNADATA.AI-orange.svg)](https://annadata.ai/)
 [![Principal Engineer / Architect: Mr. Yakub Mohammad](https://img.shields.io/badge/Principal%20Architect-Mr.%20Yakub%20Mohammad-blue.svg)](https://annadata.ai/)
 
-Installable TypeScript library: convert documents to Markdown, edit PDF blocks, and pack **PKC** / study PKC (RAG + flash + MCQ).
+Installable TypeScript library: convert documents to Markdown, edit PDF blocks, pack **Study PKC v3** (RAG + flash + MCQ), and run **offline KYC** verification with QR proof.
 
-GGUF inference uses **`llama-cpp-pro` only** (desktop, iOS, Android, PWA).
+## What's new in v1.3.0
+
+- **`@annadata/pack-it-pkc/inference/local-llm`** — `createHybridCapacitorProvider()` uses **Apple Intelligence** (iOS) or **Gemini Nano** (Android) for chat when available; **BGE-micro GGUF** for embeddings; **SmolLM2 GGUF** only as last-resort chat on web or unsupported devices.
+- **`@annadata/pack-it-pkc/kyc`** — fully client-side KYC: OCR, PAN/Aadhaar parsing, ONNX face match, background removal, confidence scoring, masked QR artifact.
+- Optional peer **`@capacitor/local-llm`** (CapacitorLABS experimental plugin).
+
+## On-device inference
+
+| Role | Primary | Fallback |
+|------|---------|----------|
+| **Chat** (study RAG, flashcards, math/chem assist) | Apple Intelligence / Gemini Nano via `@capacitor/local-llm` | SmolLM2-135M GGUF via `llama-cpp-pro` |
+| **Embeddings** (hybrid BM25 + vector retrieval) | BGE-micro GGUF via `llama-cpp-pro` | — (required for vector search) |
+
+Recommended host wiring:
+
+```typescript
+import { createHybridCapacitorProvider } from "@annadata/pack-it-pkc/inference/local-llm";
+
+const llm = await createHybridCapacitorProvider();
+// Pass to generateStudyPkc, answerStudyQuestion, MarkItDown, PdfCanvasEditor, etc.
+```
+
+GGUF-only hosts can keep using `CapacitorGgufProvider` from `@annadata/pack-it-pkc/inference/capacitor`.
+
+**Platform notes** (Capacitor Local LLM):
+
+- iOS text LLM requires iOS 26+ with Apple Intelligence enabled.
+- Android requires a Gemini Nano–capable device (e.g. Pixel 9+); call `systemAvailability()` / `download()` before first prompt.
+- Web/PWA: system LLM unavailable → SmolLM GGUF fallback automatically.
+- Android caps `maximumOutputTokens` at 256; study RAG clamps accordingly on that path.
 
 ## Install
 
@@ -16,8 +45,9 @@ GGUF inference uses **`llama-cpp-pro` only** (desktop, iOS, Android, PWA).
 npm install @annadata/pack-it-pkc
 
 # Optional peers (host app)
-npm install llama-cpp-pro          # chat / embed / vision
-npm install @capacitor/filesystem       # native model download (iOS/Android/desktop Capacitor)
+npm install llama-cpp-pro            # BGE embeddings + SmolLM chat fallback
+npm install @capacitor/local-llm     # Apple Intelligence / Gemini Nano chat
+npm install @capacitor/filesystem    # native model download (iOS/Android/desktop Capacitor)
 ```
 
 Local link while developing the host app:
@@ -31,17 +61,20 @@ npm install ../pack-it-pkc
 | Import | Use |
 |--------|-----|
 | `@annadata/pack-it-pkc` | `MarkItDown`, converters, PDF extract, `generateStudyPkc`, `packToPkc` / `packStudyPkc`, model catalog/download |
-| `@annadata/pack-it-pkc/inference/capacitor` | `CapacitorGgufProvider` |
+| `@annadata/pack-it-pkc/inference/local-llm` | `createHybridCapacitorProvider` (recommended on Capacitor native) |
+| `@annadata/pack-it-pkc/inference/capacitor` | `CapacitorGgufProvider` (GGUF only) |
 | `@annadata/pack-it-pkc/pdf/editor` | `PdfCanvasEditor` (DOM) |
 | `@annadata/pack-it-pkc/pdf/editor.css` | Editor styles |
+| `@annadata/pack-it-pkc/kyc` | `runKycVerification`, KYC PKC pack/unpack, QR sign/generate/scan |
+| `@annadata/pack-it-pkc/assets/manifest` | KaTeX + language font path helpers |
 
 ### Convert + pack
 
 ```typescript
 import { MarkItDown, packToPkc, generateStudyPkc } from "@annadata/pack-it-pkc";
-import { CapacitorGgufProvider } from "@annadata/pack-it-pkc/inference/capacitor";
+import { createHybridCapacitorProvider } from "@annadata/pack-it-pkc/inference/local-llm";
 
-const llm = await CapacitorGgufProvider.create();
+const llm = await createHybridCapacitorProvider();
 const md = new MarkItDown({ llmProvider: llm });
 
 // Browser / Capacitor / PWA — pass bytes (not filesystem paths)
@@ -79,10 +112,7 @@ await answerStudyQuestion({
 ```typescript
 import { PdfCanvasEditor } from "@annadata/pack-it-pkc/pdf/editor";
 import "@annadata/pack-it-pkc/pdf/editor.css";
-// Bundled KaTeX CSS + fonts (formulas) — preferred for offline / Capacitor hosts
 import "@annadata/pack-it-pkc/assets/katex/katex.css";
-// Optional: language fonts for future i18n UI
-// import "@annadata/pack-it-pkc/assets/fonts/languages.css";
 
 const editor = new PdfCanvasEditor({
   container,
@@ -94,74 +124,100 @@ const editor = new PdfCanvasEditor({
 });
 ```
 
-### Bundled assets (formulas + languages)
-
-Static files live at repo-root **`assets/`** and are copied to `dist/assets` on build:
-
-| Path | Contents |
-|------|----------|
-| `assets/katex/` | KaTeX CSS/JS + mhchem helpers |
-| `assets/fonts/KaTeX_*` | Math fonts referenced by `katex.css` |
-| `assets/fonts/{ar,hi,bn,…}.ttf` | Language fonts for future i18n |
-| `assets/fonts/languages.css` | `@font-face` helpers |
-| `assets/manifest` | Path helpers (`KATEX_ASSETS`, `LANGUAGE_FONT_IDS`) |
-
-```typescript
-import { KATEX_ASSETS, languageFontPath, LANGUAGE_FONTS_CSS } from "@annadata/pack-it-pkc/assets/manifest";
-// Values are package imports, e.g. "@annadata/pack-it-pkc/assets/katex/katex.css"
-import(KATEX_ASSETS.css);
-import(LANGUAGE_FONTS_CSS);
-```
-
 ### Models
+
+With `createHybridCapacitorProvider()`, chat may skip SmolLM download when the system LLM is ready (`skipChatGgufDownload`). Embeddings always use BGE:
 
 ```typescript
 import {
   downloadModel,
   ensureModelReady,
   ensureEmbeddingModelReady,
-  SMOL_CHAT_MODEL_ID,
   DEFAULT_OFFLINE_MODEL_ID,
+  SMOL_CHAT_MODEL_ID,
+  SYSTEM_LOCAL_LLM_CHAT_ID,
 } from "@annadata/pack-it-pkc";
 
-await downloadModel(SMOL_CHAT_MODEL_ID, { onProgress: (p) => console.log(p.percentage) });
-// PWA → OPFS; native Capacitor → @capacitor/filesystem Data dir; Node → ~/.cache/pack-it-pkc/models
-await ensureModelReady(llm, SMOL_CHAT_MODEL_ID);
+// BGE (~17 MB) — required for hybrid vector retrieval
 await ensureEmbeddingModelReady(llm, DEFAULT_OFFLINE_MODEL_ID);
+
+// Chat — skips SmolLM when Apple Intelligence / Gemini Nano is available
+await ensureModelReady(llm); // may resolve to SYSTEM_LOCAL_LLM_CHAT_ID
+
+// Force GGUF chat path (web / fallback)
+await downloadModel(SMOL_CHAT_MODEL_ID);
+await ensureModelReady(llm, SMOL_CHAT_MODEL_ID);
 ```
+
+Storage: PWA → OPFS; native Capacitor → `@capacitor/filesystem` Data dir; Node → `~/.cache/pack-it-pkc/models`. ONNX KYC models use the same download machinery (`runtime: "onnx"` in catalog).
+
+### Offline KYC verification + QR proof
+
+```typescript
+import { runKycVerification, createHmacSigner, scanKycQrCode } from "@annadata/pack-it-pkc/kyc";
+
+const signer = createHmacSigner(hostSuppliedKey); // host-injected — never a baked-in default
+const result = await runKycVerification(
+  { documentBytes: idPhotoOrPdfBytes, filename: "id.jpg", selfieBytes },
+  { sign: signer, onStatus: console.log },
+);
+
+result.record.confidence.status; // "verified" | "needs_review" | "rejected"
+result.pkc; // full unmasked record (PKC\x02 container) — local archival only
+result.qrPayload; // masked fields + optional photo thumbnail
+result.qrCodeImage?.dataUrl;
+
+const scanned = await scanKycQrCode(scannedQrImageBytes, { verify: signer });
+scanned.status; // "valid" | "tampered" | "unsigned" | "unparseable"
+```
+
+Supports PAN and Aadhaar (Verhoeff checksum) with generic-ID fallback. Face match (SCRFD + MobileFaceNet-class embed) and background removal (U2Netp) are pluggable. Out of scope: liveness, live registry lookups, asymmetric signing.
 
 ## Architecture
 
 ```
-assets/         # Static KaTeX + language fonts (ASSET_ROOT; copied to dist/assets)
+assets/         # Static KaTeX + language fonts (copied to dist/assets)
 src/
-  assets/       # Path helpers (manifest.ts) for package imports
-  detect/       # Magic-byte format detection (no ONNX)
+  assets/       # Path helpers (manifest.ts)
+  detect/       # Magic-byte format detection
   convert/      # MarkItDown + format converters
-  inference/    # Catalog, download, session, CapacitorGgufProvider
+  inference/    # Catalog, download, session, CapacitorGgufProvider, hybrid local-llm
   pdf/          # Block extract + PdfCanvasEditor
-  pkc/          # Markdown PKC v1 + study PKC v2
+  pkc/          # Markdown PKC v1 + Study PKC v3 + RAG chat
+  kyc/          # Offline KYC + QR (separate subpath entry)
   types/ utils/
 ```
 
 ## Host requirements
 
-- **MuPDF** (`mupdf`) — PDF; AGPL-3.0 (see license note below)
-- **KaTeX CSS** — if using formula/math preview in the editor
-- **`llama-cpp-pro`** — AI fix / flash answers / embeddings
-- **`@capacitor/filesystem`** — native model storage (optional; PWA uses OPFS)
+| Dependency | Purpose |
+|------------|---------|
+| `mupdf` | PDF extraction (AGPL-3.0) |
+| `llama-cpp-pro` | BGE embeddings; SmolLM chat fallback |
+| `@capacitor/local-llm` | Apple Intelligence / Gemini Nano chat (optional; native Capacitor) |
+| `@capacitor/filesystem` | Native model storage (optional; PWA uses OPFS) |
+| `tesseract.js` / `onnxruntime-web` / `@zxing/library` | Only when importing `@annadata/pack-it-pkc/kyc` |
 
 ## Scripts
 
 | Command | Description |
 |---------|-------------|
-| `npm run build` | Build `dist/` (+ editor CSS) |
+| `npm run build` | Build `dist/` (+ copy KaTeX/assets) |
 | `npm test` | Vitest |
 | `npm run test:manual` | Local Vite harness |
 | `npm run prepublishOnly` | Build + test before publish |
+
+## Publish
+
+```bash
+npm run build && npm test
+npm publish --access public
+```
+
+Scoped package: [`@annadata/pack-it-pkc`](https://www.npmjs.com/package/@annadata/pack-it-pkc).
 
 ## License
 
 MIT — Mr. Yakub Mohammad &lt;yakub@annadata.ai&gt;
 
-PDF conversion uses [MuPDF.js](https://www.npmjs.com/package/mupdf) (AGPL-3.0). Distributing this library with PDF support requires complying with the AGPL; source distribution satisfies that for an open-source product.
+PDF conversion uses [MuPDF.js](https://www.npmjs.com/package/mupdf) (AGPL-3.0). Distributing this library with PDF support requires complying with the AGPL.
