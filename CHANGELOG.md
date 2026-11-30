@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.4.1
+
+### Fixed
+
+- **No more 45 s wait per item when the built-in model hangs or is busy.** After a timeout or error, `trySystemLlmComplete()` sets the status to `error`, so the next 30 s of calls go straight to GGUF. Before, a batch such as flash-card generation waited the full 45 s timeout on every card. Android AICore returns `BUSY` under its per-app quota. Empty replies don't trigger the back-off.
+- **`HybridCapacitorProvider` uses the shared OS-model path.** `complete()` and `refreshChatBackend()` now go through `trySystemLlmComplete()` and the cached `getSystemLlmStatus()`. Before, the hybrid:
+  - called `systemAvailability()` on every `complete()`;
+  - prompted without a timeout;
+  - reused one plugin session, so conversation history grew until it overflowed the ~4k-token context;
+  - sent ChatML templates to the built-in model.
+
+  ChatML-only prompts now go straight to GGUF, and the OS-only fields (`instructions`, `userPrompt`) are never forwarded to GGUF.
+- `src/convert/docx/math/omml.ts` type-checks again: cheerio ≥ 1.1 no longer re-exports `Element`, so it is imported from `domhandler`, which cheerio depends on.
+
+### Added
+
+- `toSystemLlmRequest(messages, options)` (exported): the plain-text OS-model request used by the fallback and hybrid providers. Priority is `userPrompt`, then non-system messages, then a non-ChatML `prompt`. It returns `null` for a ChatML-only prompt.
+- `src/utils/with-timeout.ts`: one shared `withTimeout` / `TimeoutError`, replacing two local copies.
+
 ## 1.4.0
 
 ### Added

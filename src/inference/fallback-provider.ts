@@ -10,10 +10,11 @@ import { ensureModelReady, getActiveModelId, getLoadedModelId } from "./model-se
 import {
   getSystemLlmEngine,
   getSystemLlmStatus,
+  toSystemLlmRequest,
   trySystemLlmComplete,
-  type SystemLlmRequest,
   type TextGenerationEngine,
 } from "./system-llm.js";
+import { withTimeout } from "../utils/with-timeout.js";
 import type {
   ChatMessage,
   CompletionOptions,
@@ -61,62 +62,11 @@ export type CompletionResult = {
 
 const FALLBACK_BRAND = Symbol.for("@annadata/pack-it-pkc:fallback-provider");
 
-const CHATML_MARKER = /<\|im_start\|>|<\|im_end\|>/;
-
-/** Plain-text request for the OS model, or null when there is nothing suitable to send. */
-function toSystemRequest(
-  messages: ChatMessage[],
-  options?: CompletionOptions,
-): SystemLlmRequest | null {
-  const base = { temperature: options?.temperature, maxTokens: options?.maxTokens };
-  const userPrompt = options?.userPrompt?.trim();
-  if (userPrompt) {
-    return { ...base, instructions: options?.instructions, prompt: userPrompt };
-  }
-
-  const system = messages
-    .filter((m) => m.role === "system")
-    .map((m) => m.content)
-    .join("\n")
-    .trim();
-  const rest = messages
-    .filter((m) => m.role !== "system")
-    .map((m) => m.content)
-    .join("\n")
-    .trim();
-  const instructions = [options?.instructions?.trim(), system].filter(Boolean).join("\n") || undefined;
-  if (rest) return { ...base, instructions, prompt: rest };
-
-  // Raw prompt only: usable when it is plain text, not a ChatML template.
-  const raw = options?.prompt?.trim();
-  if (raw && !CHATML_MARKER.test(raw)) return { ...base, instructions, prompt: raw };
-  return null;
-}
-
 /** Drop the OS-model-only fields before handing options to GGUF. */
 function ggufOptions(options?: CompletionOptions): CompletionOptions | undefined {
   if (!options) return options;
   const { instructions: _i, userPrompt: _u, ...rest } = options;
   return rest;
-}
-
-function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    const t = setTimeout(
-      () => reject(new Error(`${label} timed out after ${Math.round(ms / 1000)}s`)),
-      ms,
-    );
-    promise.then(
-      (v) => {
-        clearTimeout(t);
-        resolve(v);
-      },
-      (err) => {
-        clearTimeout(t);
-        reject(err);
-      },
-    );
-  });
 }
 
 export class FallbackInferenceProvider implements GgufInferenceProvider {
@@ -178,7 +128,7 @@ export class FallbackInferenceProvider implements GgufInferenceProvider {
     options?: CompletionOptions,
   ): Promise<CompletionResult> {
     if (this.options.useSystemLlm !== false) {
-      const request = toSystemRequest(messages, options);
+      const request = toSystemLlmRequest(messages, options);
       if (request) {
         const text = await trySystemLlmComplete(request);
         if (text) return this.record(text, getSystemLlmEngine());

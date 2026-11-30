@@ -68,6 +68,7 @@ export {
   SYSTEM_LLM_MAX_PROMPT_CHARS,
   SYSTEM_LLM_PROMPT_TIMEOUT_MS,
   SYSTEM_LLM_RECHECK_MS,
+  toSystemLlmRequest,
   type SystemLlmStatus,
   type SystemLlmAvailability,
   type SystemLlmPlugin,

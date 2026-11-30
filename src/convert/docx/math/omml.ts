@@ -1,4 +1,6 @@
-import { load, type Cheerio, type CheerioAPI, type Element } from "cheerio";
+import { load, type Cheerio, type CheerioAPI } from "cheerio";
+// cheerio >= 1.1 no longer re-exports node types; domhandler is its own dependency.
+import type { Element } from "domhandler";
 import {
   ALN,
   ARR,
@@ -33,7 +35,7 @@ function escapeLatex(str: string): string {
   let out = "";
   const normalized = str.replace(/\\\\/g, "\\");
   for (const c of normalized) {
-    if (CHARS.includes(c) && last !== BACKSLASH) out += BACKSLASH + c;
+    if ((CHARS as readonly string[]).includes(c) && last !== BACKSLASH) out += BACKSLASH + c;
     else out += c;
     last = c;
   }
@@ -266,7 +268,9 @@ export function oMathElementToLatex(omathXml: string): string {
     ? omathXml
     : `<w:document xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math">${omathXml}</w:document>`;
   const $ = load(wrapped, { xml: true });
-  const oMath = $("*").filter((_, el) => localName(el) === "oMath").first();
+  const oMath = $("*")
+    .filter((_, el): el is Element => el.type === "tag" && localName(el) === "oMath")
+    .first();
   if (!oMath.length) return "";
   return new OMath2Latex($, oMath).latex;
 }

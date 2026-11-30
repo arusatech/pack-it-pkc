@@ -7,7 +7,12 @@ import { CapacitorGgufProvider } from "./capacitor-provider.js";
 import { SMOL_CHAT_MODEL_ID } from "./model-catalog.js";
 import { ensureModelReady } from "./model-session.js";
 import { LocalLlmChatAdapter, type LocalLlmPlugin } from "./local-llm-provider.js";
-import { registerSystemLlmLoader } from "./system-llm.js";
+import {
+  getSystemLlmStatus,
+  registerSystemLlmLoader,
+  toSystemLlmRequest,
+  trySystemLlmComplete,
+} from "./system-llm.js";
 import type {
   ChatMessage,
   CompletionOptions,
@@ -54,8 +59,13 @@ export class HybridCapacitorProvider implements GgufInferenceProvider {
     return this.systemChatReady;
   }
 
+  /**
+   * Uses the shared, cached availability from `system-llm.ts` (one native round trip per
+   * re-check window, 5 s timeout, background Android download) instead of probing the plugin
+   * on every call.
+   */
   async refreshChatBackend(): Promise<boolean> {
-    this.systemChatReady = this.local ? await this.local.isAvailable() : false;
+    this.systemChatReady = this.local ? (await getSystemLlmStatus()) === "available" : false;
     return this.systemChatReady;
   }
 
@@ -94,15 +104,18 @@ export class HybridCapacitorProvider implements GgufInferenceProvider {
     }
   }
 
+  /**
+   * OS model via `trySystemLlmComplete` (45 s timeout, no shared session history, plain-text
+   * request only — a ChatML-only prompt goes straight to GGUF), then GGUF.
+   */
   async complete(messages: ChatMessage[], options?: CompletionOptions): Promise<string> {
-    if (this.local && (await this.refreshChatBackend())) {
-      try {
-        return await this.local.complete(messages, options);
-      } catch {
-        this.systemChatReady = false;
-      }
+    if (this.local) {
+      const request = toSystemLlmRequest(messages, options);
+      const text = request ? await trySystemLlmComplete(request) : null;
+      if (text) return text;
+      this.systemChatReady = (await getSystemLlmStatus()) === "available";
     }
-    return this.completeWithGguf(messages, options);
+    return this.completeWithGguf(messages, stripSystemLlmFields(options));
   }
 
   private async completeWithGguf(messages: ChatMessage[], options?: CompletionOptions): Promise<string> {
@@ -124,6 +137,13 @@ export class HybridCapacitorProvider implements GgufInferenceProvider {
     }
     return g.embedText(text);
   }
+}
+
+/** GGUF providers ignore the OS-model-only fields; drop them so they never reach llama.cpp. */
+function stripSystemLlmFields(options?: CompletionOptions): CompletionOptions | undefined {
+  if (!options) return options;
+  const { instructions: _instructions, userPrompt: _userPrompt, ...rest } = options;
+  return rest;
 }
 
 function resolveGgufOption(gguf?: GgufInferenceProvider | GgufProviderFactory): {

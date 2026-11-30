@@ -10,6 +10,8 @@
  */
 
 import { loadOptionalModule } from "../utils/optional-import.js";
+import { withTimeout } from "../utils/with-timeout.js";
+import type { ChatMessage, CompletionOptions } from "./types.js";
 
 export type SystemLlmAvailability = "available" | "unavailable" | "notready" | "downloadable";
 
@@ -189,24 +191,6 @@ function isUnsupportedError(err: unknown): boolean {
   return code != null && UNSUPPORTED_ERROR_CODES.has(code);
 }
 
-class TimeoutError extends Error {}
-
-function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    const t = setTimeout(() => reject(new TimeoutError(`timed out after ${ms} ms`)), ms);
-    promise.then(
-      (v) => {
-        clearTimeout(t);
-        resolve(v);
-      },
-      (err) => {
-        clearTimeout(t);
-        reject(err);
-      },
-    );
-  });
-}
-
 function isFinal(status: SystemLlmStatus): boolean {
   return status === "available" || status === "unsupported";
 }
@@ -299,11 +283,51 @@ function clampTokens(maxTokens?: number): number {
   return Math.min(SYSTEM_LLM_MAX_OUTPUT_TOKENS, Math.max(1, Math.floor(maxTokens)));
 }
 
+const CHATML_MARKER = /<\|im_start\|>|<\|im_end\|>/;
+
+/**
+ * Plain-text OS-model request from a completion call, or `null` when there is nothing
+ * suitable to send (e.g. only a ChatML template, which the OS models don't understand).
+ * Priority: `options.userPrompt` → non-system `messages` → a non-ChatML `options.prompt`.
+ * System messages and `options.instructions` become `instructions`.
+ */
+export function toSystemLlmRequest(
+  messages: ChatMessage[],
+  options?: CompletionOptions,
+): SystemLlmRequest | null {
+  const base = { temperature: options?.temperature, maxTokens: options?.maxTokens };
+  const userPrompt = options?.userPrompt?.trim();
+  if (userPrompt) {
+    return { ...base, instructions: options?.instructions, prompt: userPrompt };
+  }
+
+  const system = messages
+    .filter((m) => m.role === "system")
+    .map((m) => m.content)
+    .join("\n")
+    .trim();
+  const rest = messages
+    .filter((m) => m.role !== "system")
+    .map((m) => m.content)
+    .join("\n")
+    .trim();
+  const instructions = [options?.instructions?.trim(), system].filter(Boolean).join("\n") || undefined;
+  if (rest) return { ...base, instructions, prompt: rest };
+
+  const raw = options?.prompt?.trim();
+  if (raw && !CHATML_MARKER.test(raw)) return { ...base, instructions, prompt: raw };
+  return null;
+}
+
 /**
  * One-shot completion on the OS model. Never throws.
  * Returns `null` when the model is unavailable, errors, exceeds
  * {@link SYSTEM_LLM_PROMPT_TIMEOUT_MS}, or returns empty text.
  * No session id is sent, so prompts don't share conversation history.
+ *
+ * After a timeout or error the OS model is skipped for {@link SYSTEM_LLM_RECHECK_MS}
+ * (status `error`), so a batch such as flash-card generation does not wait 45 s per item
+ * on a hung or quota-limited model (Android AICore returns BUSY under load).
  */
 export async function trySystemLlmComplete(request: SystemLlmRequest): Promise<string | null> {
   try {
@@ -328,9 +352,8 @@ export async function trySystemLlmComplete(request: SystemLlmRequest): Promise<s
     const out = typeof text === "string" ? text.trim() : "";
     return out || null;
   } catch (err) {
-    if (isUnsupportedError(err)) {
-      state().status = { value: "unsupported", at: Date.now() };
-    }
+    // `unsupported` is final for the session; anything else backs off until the next re-check.
+    state().status = { value: isUnsupportedError(err) ? "unsupported" : "error", at: Date.now() };
     return null;
   }
 }
