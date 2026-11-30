@@ -331,6 +331,49 @@ export function extractStudyReplyFromContext(
   return null;
 }
 
+/** Per-passage character limits for the OS built-in model (~4k-token context). */
+export const STUDY_CHAT_SYSTEM_LLM_PASSAGE_LIMITS = [900, 600, 500, 400, 300] as const;
+const STUDY_CHAT_SYSTEM_LLM_MAX_PROMPT_CHARS = 4000;
+
+/**
+ * Plain-text request for Apple Intelligence / Gemini Nano: rules go in
+ * `instructions`, passages + question go in `prompt` (≤ ~4000 chars).
+ */
+export function buildStudyRagPlainPrompt(
+  userQuery: string,
+  contextSnippets: string[],
+): { instructions: string; prompt: string } {
+  const snippets = contextSnippets.filter(Boolean);
+  const query = userQuery.trim().slice(0, 300);
+
+  if (snippets.length === 0) {
+    return { instructions: STUDY_CHAT_NO_CONTEXT_RULES, prompt: query };
+  }
+
+  const lead =
+    "Use the following passages to answer the question. " +
+    "Copy relevant sentence(s) verbatim when possible. " +
+    "Preserve line breaks from the passages.\n\n";
+  const tail = `\n\nQuestion: ${query}`;
+  let budget = STUDY_CHAT_SYSTEM_LLM_MAX_PROMPT_CHARS - lead.length - tail.length;
+
+  const passages: string[] = [];
+  const limits = STUDY_CHAT_SYSTEM_LLM_PASSAGE_LIMITS;
+  for (let i = 0; i < snippets.length && i < limits.length; i++) {
+    const normalized = collapseHorizontalWhitespace(normalizeReplyNewlines(snippets[i]!));
+    const entry = `[${i + 1}] ${normalized.slice(0, limits[i])}`;
+    const cost = entry.length + (passages.length ? 1 : 0);
+    if (cost > budget) break;
+    passages.push(entry);
+    budget -= cost;
+  }
+
+  return {
+    instructions: STUDY_CHAT_RAG_SYSTEM_RULES,
+    prompt: `${lead}${passages.join("\n")}${tail}`,
+  };
+}
+
 /** SmolLM2-Instruct ChatML prompt (Hugging Face chat_template). */
 export function buildStudyRagChatPrompt(userQuery: string, contextSnippets: string[]): string {
   const snippets = contextSnippets.filter(Boolean);

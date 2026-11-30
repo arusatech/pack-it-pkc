@@ -3,10 +3,9 @@
  */
 
 import type { GgufInferenceProvider } from "../../inference/types.js";
-import {
-  ensureModelReady,
-  getActiveModelId,
-} from "../../inference/model-session.js";
+import { getActiveModelId } from "../../inference/model-session.js";
+import { asFallbackProvider } from "../../inference/fallback-provider.js";
+import type { TextGenerationEngine } from "../../inference/system-llm.js";
 import { isPkcMagicV1, unpackPkc, type PkcDocument } from "../pack.js";
 import { unpackStudyPkc } from "../pack-study.js";
 import { PKC_STUDY_VERSION, type PkcStudyDocument, type RagChunk } from "../study-types.js";
@@ -17,6 +16,7 @@ import {
   STUDY_CHAT_NO_CONTEXT_FALLBACK,
   STUDY_CHAT_RAG_STOP,
   buildStudyRagChatPrompt,
+  buildStudyRagPlainPrompt,
   clampStudyChatReply,
   extractStudyReplyFromContext,
 } from "./reply.js";
@@ -132,6 +132,12 @@ export interface AnswerStudyQuestionResult {
   text: string;
   mode: "extractive" | "generative" | "no-context";
   retrievalMode: string;
+  /**
+   * Model that wrote a `generative` reply: the OS built-in model
+   * (`apple-intelligence` / `gemini-nano`) or GGUF (`llama-cpp-pro`).
+   * Unset for `extractive` and `no-context` replies.
+   */
+  engine?: TextGenerationEngine;
   /** Diagrams whose OCR overlaps the reply / ranked passages. */
   images?: StudyChatImage[];
 }
@@ -236,30 +242,35 @@ export async function answerStudyQuestion(
   }
 
   const chatModelId = opts.chatModelId || getActiveModelId();
+  // OS model first; the GGUF chat model is only downloaded/loaded if that returns nothing.
+  const llm = asFallbackProvider(opts.provider, {
+    chatModelId,
+    requireChatCapable: true,
+    onStatus: opts.onStatus,
+    nCtx: pipeline.chatNCtx,
+    loadingMessage: "Loading chat model…",
+  });
   try {
-    opts.onStatus?.("Loading chat model…");
-    await ensureModelReady(opts.provider, chatModelId, {
-      requireChatCapable: true,
-      onStatus: opts.onStatus,
-      nCtx: pipeline.chatNCtx,
-    });
-
-    const prompt = buildStudyRagChatPrompt(q, answerSnippets);
-    let reply = await opts.provider.complete([], {
-      prompt,
+    // Two prompts: plain text for Apple Intelligence / Gemini Nano, ChatML for SmolLM2 GGUF.
+    const plain = buildStudyRagPlainPrompt(q, answerSnippets);
+    const request = {
+      prompt: buildStudyRagChatPrompt(q, answerSnippets),
+      instructions: plain.instructions,
+      userPrompt: plain.prompt,
       maxTokens: pipeline.nPredict,
-      temperature: pipeline.temperature,
       stop: STUDY_CHAT_RAG_STOP,
+    };
+    let { text: reply, engine } = await llm.completeDetailed([], {
+      ...request,
+      temperature: pipeline.temperature,
     });
 
     let cleaned = clampStudyChatReply(reply, replyClamp);
     if (!cleaned) {
-      reply = await opts.provider.complete([], {
-        prompt,
-        maxTokens: pipeline.nPredict,
+      ({ text: reply, engine } = await llm.completeDetailed([], {
+        ...request,
         temperature: pipeline.temperatureRetry,
-        stop: STUDY_CHAT_RAG_STOP,
-      });
+      }));
       cleaned = clampStudyChatReply(reply, replyClamp);
     }
 
@@ -275,6 +286,7 @@ export async function answerStudyQuestion(
       text: cleaned,
       mode: "generative",
       retrievalMode,
+      engine,
     }, q);
   } catch {
     return {

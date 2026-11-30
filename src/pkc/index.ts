@@ -195,6 +195,7 @@ export {
   fuseRankedLists,
   assessStudyRetrievalRelevance,
   buildStudyRagChatPrompt,
+  buildStudyRagPlainPrompt,
   extractStudyReplyFromContext,
   clampStudyChatReply,
   polishStudyChatReply,

@@ -1,0 +1,34 @@
+# Changelog
+
+## 1.4.0
+
+### Added
+
+- **Built-in OS model first for all text generation.** Study chat (`answerStudyQuestion`), flash answers (`generateStudyPkc` / `generateFlashCards`), and math/chemistry assist (`llmPlainToLatex`, `llmPlainToMhchem`) now try the phone's built-in model through `@capacitor/local-llm` (Apple Intelligence on iOS, Gemini Nano on Android). They fall back to GGUF through `llama-cpp-pro` only when the built-in model is unavailable, errors, times out (45 s), or returns empty text.
+- `src/inference/system-llm.ts`: `getSystemLlmStatus()`, `trySystemLlmComplete()`, `setSystemLlmPlugin()`, `registerSystemLlmLoader()`, `getSystemLlmEngine()`.
+  - `available` and `unsupported` are cached for the session. Other results are re-checked after 30 s.
+  - The error codes `UNIMPLEMENTED`, `UNAVAILABLE`, `LOCAL_LLM_UNSUPPORTED_PLATFORM` and `LOCAL_LLM_WEB_NOT_SUPPORTED` count as `unsupported`.
+  - On Android, a `downloadable` status starts `LocalLLM.download()` once, in the background.
+  - Output is capped at 256 tokens (Android's limit). Prompts are kept at or under 4000 characters.
+- `src/inference/fallback-provider.ts`: `FallbackInferenceProvider`, `createFallbackProvider(gguf, { chatModelId })`, `asFallbackProvider()`, `isSystemLlmAvailable()`. `embedText`, `loadModel` and `unloadModel` pass straight through to the GGUF provider.
+- `CompletionOptions.instructions` / `CompletionOptions.userPrompt`: a plain-text request for the built-in model, sent alongside the existing ChatML `prompt` / `messages` for GGUF.
+- `buildStudyRagPlainPrompt()`: a plain-text study RAG prompt with per-passage limits of `[900, 600, 500, 400, 300]` characters.
+- `AnswerStudyQuestionResult.engine`: `'apple-intelligence' | 'gemini-nano' | 'llama-cpp-pro'`, set on `generative` replies.
+
+### Changed
+
+- GGUF chat loading is lazy. The five generation call sites no longer call `ensureModelReady()` before generating. The fallback provider calls it inside `complete()`, only when the built-in model can't answer, so SmolLM2 is never downloaded or loaded when the built-in model answers.
+  - `answerStudyQuestion` sends the "Loading chat model…" status only on the GGUF path.
+  - `generateStudyPkc` records `models.chat` as `system-local-llm` when only the built-in model answered.
+- Embeddings (BGE, `embedText`) are unchanged and stay on GGUF only.
+
+### Fixed
+
+- **Wrapping `createHybridCapacitorProvider()`:** when the built-in model failed, the hybrid provider retried it with the ChatML prompt and no timeout. A hanging built-in model therefore hung the request forever. The fallback provider now falls back to the hybrid's GGUF side (`HybridCapacitorProvider.getGgufProvider()`). The built-in model is tried once, with the 45 s timeout.
+- **Android `downloadable`:** `createHybridCapacitorProvider()` and `LocalLlmChatAdapter.isAvailable()` no longer wait for `LocalLLM.download()`. The download starts once per session in the background. The guard is shared with `system-llm.ts` (`startSystemLlmDownload()`). Chat uses GGUF until Gemini Nano is ready.
+
+### Dependencies
+
+- **Optional peer dependency `@capacitor/local-llm` (`>=1.0.0`, `peerDependenciesMeta.optional: true`)**, like `llama-cpp-pro`. 1.3.0 declared it for the `inference/local-llm` entry. The package root now uses it too.
+- The root entry never imports the plugin with a literal specifier, so web and Node builds work without it installed. Capacitor hosts connect it with `setSystemLlmPlugin(LocalLLM)`. Calling `createHybridCapacitorProvider()` from `@annadata/pack-it-pkc/inference/local-llm` also connects it.
+- `GgufInferenceProvider` is backward compatible. Existing providers work unchanged.

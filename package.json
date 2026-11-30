@@ -1,6 +1,6 @@
 {
   "name": "@annadata/pack-it-pkc",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "description": "Convert documents to Study PKC v3 + offline KYC. On-device chat via Apple Intelligence / Gemini Nano (BGE embeddings, SmolLM fallback).",
   "type": "module",
   "main": "./dist/index.cjs",

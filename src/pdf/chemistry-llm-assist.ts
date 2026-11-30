@@ -4,7 +4,8 @@
  */
 
 import type { GgufInferenceProvider } from "../inference/types.js";
-import { getActiveModelId, ensureModelReady } from "../inference/model-session.js";
+import { getActiveModelId } from "../inference/model-session.js";
+import { asFallbackProvider } from "../inference/fallback-provider.js";
 import {
   extractCeFromLlmResponse,
   isLowConfidenceNormalization,
@@ -39,21 +40,23 @@ export async function llmPlainToMhchem(
   if (!provider) return null;
 
   try {
-    if (opts.loadModelIfNeeded) {
-      opts.onProgress?.("Loading model for formula assist…");
-      await ensureModelReady(provider, opts.modelId ?? getActiveModelId(), {
-        onStatus: opts.onProgress,
-        onProgress: opts.onDownloadProgress,
-      });
-    }
+    // OS model first; GGUF is only loaded (when loadModelIfNeeded) if that returns nothing.
+    const llm = asFallbackProvider(provider, {
+      chatModelId: opts.modelId ?? getActiveModelId(),
+      loadGguf: !!opts.loadModelIfNeeded,
+      onStatus: opts.onProgress,
+      onProgress: opts.onDownloadProgress,
+      loadingMessage: "Loading model for formula assist…",
+    });
 
     opts.onProgress?.("Running AI formula assist…");
-    const text = await provider.complete(
+    const userPrompt = `OCR: ${trimmed.slice(0, 480)}`;
+    const text = await llm.complete(
       [
         { role: "system", content: CHEM_SYSTEM },
-        { role: "user", content: `OCR: ${trimmed.slice(0, 480)}` },
+        { role: "user", content: userPrompt },
       ],
-      { maxTokens: 160, temperature: 0.05 },
+      { maxTokens: 160, temperature: 0.05, instructions: CHEM_SYSTEM, userPrompt },
     );
     return extractCeFromLlmResponse(text.trim());
   } catch (e) {

@@ -4,6 +4,7 @@
  */
 
 import type { ChatMessage, CompletionOptions } from "./types.js";
+import { startSystemLlmDownload } from "./system-llm.js";
 
 export type LLMAvailability = "available" | "unavailable" | "notready" | "downloadable";
 
@@ -23,15 +24,11 @@ export type LocalLlmPlugin = {
 export const LOCAL_LLM_SESSION_ID = "pack-it-pkc:local-llm";
 
 const ANDROID_MAX_OUTPUT_TOKENS = 256;
-const DOWNLOAD_POLL_MS = 250;
-const DOWNLOAD_POLL_ATTEMPTS = 40;
 
 function isAndroidRuntime(): boolean {
-  return typeof navigator !== "undefined" && /android/i.test(navigator.userAgent);
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+  const cap = (globalThis as { Capacitor?: { getPlatform?: () => string } }).Capacitor;
+  if (typeof cap?.getPlatform === "function") return cap.getPlatform() === "android";
+  return typeof navigator !== "undefined" && /android/i.test(navigator.userAgent ?? "");
 }
 
 export function splitLocalLlmPrompt(
@@ -76,16 +73,10 @@ export class LocalLlmChatAdapter {
 
   async isAvailable(): Promise<boolean> {
     try {
-      let { status } = await this.plugin.systemAvailability();
-      if (status === "downloadable" && typeof this.plugin.download === "function") {
-        await this.plugin.download();
-        for (let i = 0; i < DOWNLOAD_POLL_ATTEMPTS; i++) {
-          await sleep(DOWNLOAD_POLL_MS);
-          status = (await this.plugin.systemAvailability()).status;
-          if (status === "available") return true;
-          if (status === "unavailable") return false;
-        }
-      }
+      const { status } = await this.plugin.systemAvailability();
+      // Android: start the Gemini Nano download once, without awaiting it. Until it
+      // finishes, chat uses GGUF; a later isAvailable() picks up "available".
+      if (status === "downloadable") startSystemLlmDownload(this.plugin);
       return status === "available";
     } catch {
       return false;

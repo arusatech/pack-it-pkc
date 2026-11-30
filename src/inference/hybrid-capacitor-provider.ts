@@ -7,6 +7,7 @@ import { CapacitorGgufProvider } from "./capacitor-provider.js";
 import { SMOL_CHAT_MODEL_ID } from "./model-catalog.js";
 import { ensureModelReady } from "./model-session.js";
 import { LocalLlmChatAdapter, type LocalLlmPlugin } from "./local-llm-provider.js";
+import { registerSystemLlmLoader } from "./system-llm.js";
 import type {
   ChatMessage,
   CompletionOptions,
@@ -61,6 +62,14 @@ export class HybridCapacitorProvider implements GgufInferenceProvider {
   private async ensureGguf(): Promise<GgufInferenceProvider> {
     if (!this.gguf) this.gguf = await this.ggufFactory();
     return this.gguf;
+  }
+
+  /**
+   * The GGUF side only (created on first call). FallbackInferenceProvider uses this
+   * so a wrapped hybrid tries the OS model once, not a second time with the ChatML prompt.
+   */
+  getGgufProvider(): Promise<GgufInferenceProvider> {
+    return this.ensureGguf();
   }
 
   async loadModel(options: LoadModelOptions): Promise<void> {
@@ -135,6 +144,15 @@ export async function createHybridCapacitorProvider(
       : options.localLlm
         ? new LocalLlmChatAdapter(options.localLlm)
         : await LocalLlmChatAdapter.tryCreate();
+
+  // Let the root-entry fallback provider reach the same plugin: the injected one,
+  // or this entry's literal import. `setSystemLlmPlugin()` still takes precedence.
+  const injectedLocal = options.localLlm;
+  if (injectedLocal) {
+    registerSystemLlmLoader(async () => ({ LocalLLM: injectedLocal }));
+  } else if (injectedLocal !== null) {
+    registerSystemLlmLoader(() => import("@capacitor/local-llm"));
+  }
 
   const { instance, factory } = resolveGgufOption(options.gguf);
   const hybrid = new HybridCapacitorProvider({ local, gguf: instance, ggufFactory: factory });

@@ -23,6 +23,17 @@ export interface CompletionOptions {
   topK?: number;
   /** Sampling top-p / nucleus (forwarded to llama-cpp when supported). */
   topP?: number;
+  /**
+   * Plain-text system rules for the OS built-in model (Apple Intelligence / Gemini Nano).
+   * Used with `userPrompt`. GGUF providers ignore it.
+   */
+  instructions?: string;
+  /**
+   * Plain-text user prompt for the OS built-in model. When set, the fallback provider
+   * sends `instructions` + `userPrompt` to the OS model and keeps `prompt` (ChatML) /
+   * `messages` for GGUF. GGUF providers ignore it.
+   */
+  userPrompt?: string;
 }
 
 export type LoadModelOptions = {

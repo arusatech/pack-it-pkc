@@ -8,6 +8,21 @@
 
 Installable TypeScript library: convert documents to Markdown, edit PDF blocks, pack **Study PKC v3** (RAG + flash + MCQ), and run **offline KYC** verification with QR proof.
 
+## What's new in v1.4.0
+
+- All text generation (study chat, flash answers, math/chem assist) tries the phone's built-in model first: **Apple Intelligence** on iOS, **Gemini Nano** on Android. It falls back to SmolLM2 GGUF only when the built-in model can't answer. The GGUF chat model is downloaded/loaded only on that fallback. Embeddings stay on BGE GGUF.
+- `answerStudyQuestion` results include `engine`: `apple-intelligence`, `gemini-nano` or `llama-cpp-pro`.
+- Capacitor hosts connect the optional peer `@capacitor/local-llm` once at startup. Web/Node builds don't need it.
+
+```typescript
+import { LocalLLM } from "@capacitor/local-llm";
+import { setSystemLlmPlugin } from "@annadata/pack-it-pkc";
+
+setSystemLlmPlugin(LocalLLM);
+```
+
+See [CHANGELOG.md](CHANGELOG.md).
+
 ## What's new in v1.3.0
 
 - **`@annadata/pack-it-pkc/inference/local-llm`** — `createHybridCapacitorProvider()` uses **Apple Intelligence** (iOS) or **Gemini Nano** (Android) for chat when available; **BGE-micro GGUF** for embeddings; **SmolLM2 GGUF** only as last-resort chat on web or unsupported devices.

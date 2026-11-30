@@ -1,4 +1,5 @@
 import type { GgufInferenceProvider } from "../inference/types.js";
+import { asFallbackProvider } from "../inference/fallback-provider.js";
 import { splitSentences } from "./study-chunk.js";
 import type { FlashCard, Mcq, StudyBlock } from "./study-types.js";
 
@@ -211,6 +212,9 @@ function deriveQuestionAndAnswer(unit: string): { question: string; answer: stri
   };
 }
 
+const FLASH_ANSWER_RULES =
+  "Copy a short answer phrase (max 20 words) from the context ONLY. No meta commentary. Prefer a complete clause.";
+
 async function answerWithLlm(
   provider: GgufInferenceProvider | null | undefined,
   context: string,
@@ -218,19 +222,17 @@ async function answerWithLlm(
 ): Promise<string | null> {
   if (!provider) return null;
   try {
-    const text = await provider.complete(
+    // OS model first. A provider passed in directly is assumed to have its GGUF
+    // model loaded already (loadGguf: false); generateStudyPkc passes a fallback
+    // provider that loads GGUF lazily.
+    const llm = asFallbackProvider(provider, { loadGguf: false });
+    const userPrompt = `Context:\n${context.slice(0, 900)}\n\nQuestion: ${question}\n\nShort phrase from context:`;
+    const text = await llm.complete(
       [
-        {
-          role: "system",
-          content:
-            "Copy a short answer phrase (max 20 words) from the context ONLY. No meta commentary. Prefer a complete clause.",
-        },
-        {
-          role: "user",
-          content: `Context:\n${context.slice(0, 900)}\n\nQuestion: ${question}\n\nShort phrase from context:`,
-        },
+        { role: "system", content: FLASH_ANSWER_RULES },
+        { role: "user", content: userPrompt },
       ],
-      { maxTokens: 64, temperature: 0.05 },
+      { maxTokens: 64, temperature: 0.05, instructions: FLASH_ANSWER_RULES, userPrompt },
     );
     const raw = trimAnswer(text.replaceAll(/^["']|["']$/g, "").trim(), 20);
     if (!raw || isMetaAnswer(raw) || raw.length < 2) return null;

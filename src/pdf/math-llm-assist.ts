@@ -4,7 +4,8 @@
  */
 
 import type { GgufInferenceProvider } from "../inference/types.js";
-import { getActiveModelId, ensureModelReady } from "../inference/model-session.js";
+import { getActiveModelId } from "../inference/model-session.js";
+import { asFallbackProvider } from "../inference/fallback-provider.js";
 import {
   extractLatexFromLlmResponse,
   isLowConfidenceMathNormalization,
@@ -35,21 +36,23 @@ export async function llmPlainToLatex(
   if (!provider) return null;
 
   try {
-    if (opts.loadModelIfNeeded) {
-      opts.onProgress?.("Loading model for math assist…");
-      await ensureModelReady(provider, opts.modelId ?? getActiveModelId(), {
-        onStatus: opts.onProgress,
-        onProgress: opts.onDownloadProgress,
-      });
-    }
+    // OS model first; GGUF is only loaded (when loadModelIfNeeded) if that returns nothing.
+    const llm = asFallbackProvider(provider, {
+      chatModelId: opts.modelId ?? getActiveModelId(),
+      loadGguf: !!opts.loadModelIfNeeded,
+      onStatus: opts.onProgress,
+      onProgress: opts.onDownloadProgress,
+      loadingMessage: "Loading model for math assist…",
+    });
 
     opts.onProgress?.("Running AI math assist…");
-    const text = await provider.complete(
+    const userPrompt = `OCR: ${trimmed.slice(0, 480)}`;
+    const text = await llm.complete(
       [
         { role: "system", content: MATH_SYSTEM },
-        { role: "user", content: `OCR: ${trimmed.slice(0, 480)}` },
+        { role: "user", content: userPrompt },
       ],
-      { maxTokens: 200, temperature: 0.05 },
+      { maxTokens: 200, temperature: 0.05, instructions: MATH_SYSTEM, userPrompt },
     );
     return extractLatexFromLlmResponse(text.trim());
   } catch (e) {

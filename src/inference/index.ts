@@ -55,3 +55,34 @@ export {
   listModelsWithStatus,
   type EnsureModelReadyOptions,
 } from "./model-session.js";
+
+export {
+  getSystemLlmStatus,
+  getSystemLlmEngine,
+  trySystemLlmComplete,
+  setSystemLlmPlugin,
+  registerSystemLlmLoader,
+  resetSystemLlmState,
+  startSystemLlmDownload,
+  SYSTEM_LLM_MAX_OUTPUT_TOKENS,
+  SYSTEM_LLM_MAX_PROMPT_CHARS,
+  SYSTEM_LLM_PROMPT_TIMEOUT_MS,
+  SYSTEM_LLM_RECHECK_MS,
+  type SystemLlmStatus,
+  type SystemLlmAvailability,
+  type SystemLlmPlugin,
+  type SystemLlmRequest,
+  type SystemLlmEngine,
+  type TextGenerationEngine,
+} from "./system-llm.js";
+
+export {
+  FallbackInferenceProvider,
+  createFallbackProvider,
+  asFallbackProvider,
+  isFallbackProvider,
+  isSystemLlmAvailable,
+  type FallbackProviderOptions,
+  type CompletionResult,
+  type GgufFallbackSource,
+} from "./fallback-provider.js";

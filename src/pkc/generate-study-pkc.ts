@@ -1,9 +1,13 @@
-import type { GgufInferenceProvider } from "../inference/types.js";
+import { SYSTEM_LOCAL_LLM_CHAT_ID, type GgufInferenceProvider } from "../inference/types.js";
 import {
   SMOL_CHAT_MODEL_ID,
 } from "../inference/model-catalog.js";
-import { ensureModelReady, getActiveModelId, getLoadedModelId } from "../inference/model-session.js";
+import { getActiveModelId, getLoadedModelId } from "../inference/model-session.js";
 import { explainModelFailure } from "../inference/model-errors.js";
+import {
+  asFallbackProvider,
+  type FallbackInferenceProvider,
+} from "../inference/fallback-provider.js";
 import type { PdfDocumentBlocks } from "../pdf/pdf-block-types.js";
 import { packStudyPkc } from "./pack-study.js";
 import { generateFlashCards, generateMcqsFromFlashCards } from "./study-cards.js";
@@ -36,11 +40,12 @@ export type GenerateStudyPkcOptions = {
    */
   generateEmbeddings?: boolean;
   /**
-   * When true (default), download/load Smol for LLM flash answers.
+   * When true (default), use the LLM for flash answers: the OS built-in model first,
+   * then Smol GGUF (downloaded/loaded on first fallback only).
    * Set false to finish faster with rule-based flashcards only.
    */
   loadChatModelIfNeeded?: boolean;
-  /** Max ms to wait for chat model load when loadChatModelIfNeeded (default 120s). */
+  /** Max ms to wait for the GGUF chat model load on fallback (default 120s). */
   chatModelLoadTimeoutMs?: number;
   /** @deprecated Ignored — no pack-time embedding. */
   embeddingModelLoadTimeoutMs?: number;
@@ -63,24 +68,6 @@ function buildStats(doc: Omit<PkcStudyDocument, "stats">): PkcStudyStats {
     mcqCount: doc.mcqs.length,
     gameCount: doc.games.length,
   };
-}
-
-function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    const t = setTimeout(() => {
-      reject(new Error(`${label} timed out after ${Math.round(ms / 1000)}s`));
-    }, ms);
-    promise.then(
-      (v) => {
-        clearTimeout(t);
-        resolve(v);
-      },
-      (err) => {
-        clearTimeout(t);
-        reject(err);
-      },
-    );
-  });
 }
 
 /**
@@ -120,38 +107,23 @@ export async function generateStudyPkc(
   let usedChatModel: string | null = null;
 
   if (wantFlash) {
-    let chatProvider: GgufInferenceProvider | null = null;
+    let chatProvider: FallbackInferenceProvider | null = null;
     const chatAlreadyLoaded = !!llm && getLoadedModelId() === chatModelId;
 
-    if (llm && chatAlreadyLoaded) {
-      chatProvider = llm;
-      usedChatModel = chatModelId;
-      onProgress?.(`Using loaded chat model ${chatModelId} for flash answers…`);
-    } else if (llm && loadChatIfNeeded) {
-      try {
-        onProgress?.(
-          `Loading chat model ${chatModelId} (~100 MB). Needs free disk to download and free RAM to load…`,
-        );
-        await withTimeout(
-          ensureModelReady(llm, chatModelId, {
-            onStatus: onProgress,
-            nCtx: pipeline.chatNCtx,
-          }),
-          chatLoadTimeout,
-          `Chat model ${chatModelId}`,
-        );
-        usedChatModel = chatModelId;
-        chatProvider = llm;
-      } catch (err) {
-        const msg = explainModelFailure(
-          chatModelId,
-          err,
-          /timed out/i.test(String(err)) ? "timeout" : "load",
-        );
-        onProgress?.(msg);
-        warnings.push(`Chat model unavailable — using rule-based flash answers only. ${msg}`);
-        chatProvider = null;
-      }
+    if (llm && (chatAlreadyLoaded || loadChatIfNeeded)) {
+      // OS model first; the GGUF chat model is only downloaded/loaded if that returns nothing.
+      chatProvider = asFallbackProvider(llm, {
+        chatModelId,
+        onStatus: onProgress,
+        nCtx: pipeline.chatNCtx,
+        loadTimeoutMs: chatLoadTimeout,
+        loadingMessage: `Loading chat model ${chatModelId} (~100 MB). Needs free disk to download and free RAM to load…`,
+      });
+      onProgress?.(
+        chatAlreadyLoaded
+          ? `Using loaded chat model ${chatModelId} for flash answers…`
+          : "Using on-device model for flash answers…",
+      );
     } else {
       const skipMsg = explainModelFailure(chatModelId, "skipped for speed", "skip");
       onProgress?.(skipMsg);
@@ -166,6 +138,28 @@ export async function generateStudyPkc(
 
     onProgress?.("Generating flashcards…");
     flashCards = await generateFlashCards(blocks, chatProvider, onProgress);
+
+    if (chatProvider) {
+      if (chatProvider.usedEngines.has("llama-cpp-pro")) usedChatModel = chatModelId;
+      else if (chatProvider.usedEngines.size > 0) usedChatModel = SYSTEM_LOCAL_LLM_CHAT_ID;
+      else if (chatAlreadyLoaded) usedChatModel = chatModelId;
+
+      const err = chatProvider.ggufLoadError;
+      if (err) {
+        const msg = explainModelFailure(
+          chatModelId,
+          err,
+          /timed out/i.test(String(err)) ? "timeout" : "load",
+        );
+        onProgress?.(msg);
+        warnings.push(
+          chatProvider.usedEngines.size > 0
+            ? `Chat model unavailable — some flash answers are rule-based. ${msg}`
+            : `Chat model unavailable — using rule-based flash answers only. ${msg}`,
+        );
+      }
+    }
+
     onProgress?.("Building MCQs from flashcards…");
     mcqs = generateMcqsFromFlashCards(flashCards);
   }
