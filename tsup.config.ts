@@ -25,6 +25,7 @@ const external = [
   "tesseract.js",
   "onnxruntime-web",
   "@zxing/library",
+  "chess.js",
 ];
 
 export default defineConfig({
@@ -35,6 +36,7 @@ export default defineConfig({
     "pdf/editor": "src/pdf/editor.ts",
     "assets/manifest": "src/assets/manifest.ts",
     kyc: "src/kyc/index.ts",
+    p2p: "src/p2p/index.ts",
   },
   format: ["esm", "cjs"],
   dts: true,

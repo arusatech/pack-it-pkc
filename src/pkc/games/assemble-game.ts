@@ -74,6 +74,8 @@ export function normalizeStudyGame(game: StudyGame): StudyGame {
       difficulty?: number;
       mode?: string;
     };
+    // Defaults first; existing config wins (so config.mode "multiplayer" is kept
+    // even when deprecated top-level ChessGameSpec.mode is only "play"|"puzzle").
     out.config = {
       fen: chess.fen,
       pgn: chess.pgn,
@@ -82,6 +84,15 @@ export function normalizeStudyGame(game: StudyGame): StudyGame {
       mode: chess.mode ?? "play",
       ...(out.config ?? {}),
     };
+    const cfg = out.config as Record<string, unknown>;
+    if (
+      cfg.mode === "multiplayer" ||
+      cfg.multiplayer === true ||
+      (typeof cfg.roomId === "string" && cfg.roomId.length > 0)
+    ) {
+      cfg.mode = "multiplayer";
+      cfg.multiplayer = true;
+    }
   }
 
   return out;

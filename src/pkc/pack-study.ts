@@ -31,6 +31,7 @@ function normalizeStudyDoc(doc: PkcStudyDocument): PkcStudyDocument {
   if (!Array.isArray(doc.blocks)) doc.blocks = [];
   if (!Array.isArray(doc.chunks)) doc.chunks = [];
   if (!Array.isArray(doc.assets)) doc.assets = [];
+  if (doc.videos != null && !Array.isArray(doc.videos)) doc.videos = [];
   if (!doc.models) doc.models = { chat: null };
   else doc.models = { chat: doc.models.chat ?? null };
   doc.stats = buildStats(doc);
@@ -61,6 +62,12 @@ function toCatalog(doc: PkcStudyDocument): StudyCatalogJson {
       gameCount: doc.games?.length ?? 0,
     },
     warnings: doc.warnings,
+    ...(doc.category ? { category: doc.category } : {}),
+    ...(doc.icon?.emoji || doc.icon?.assetId ? { icon: doc.icon } : {}),
+    ...(doc.drive?.fileId ? { drive: doc.drive } : {}),
+    ...(Array.isArray(doc.videos) && doc.videos.length > 0
+      ? { videos: doc.videos }
+      : {}),
   };
 }
 
@@ -148,6 +155,14 @@ export function unpackStudyPkc(data: Uint8Array): PkcStudyDocument {
       gameCount: 0,
     },
     warnings: raw.warnings,
+    ...(typeof raw.category === "string" && raw.category.trim()
+      ? { category: raw.category.trim() }
+      : {}),
+    ...(raw.icon && (raw.icon.emoji || raw.icon.assetId) ? { icon: raw.icon } : {}),
+    ...(raw.drive?.fileId
+      ? { drive: { fileId: raw.drive.fileId, url: raw.drive.url || "" } }
+      : {}),
+    ...(Array.isArray(raw.videos) ? { videos: raw.videos } : {}),
   };
 
   return normalizeStudyDoc(doc);

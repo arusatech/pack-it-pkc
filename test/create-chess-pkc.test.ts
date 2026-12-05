@@ -43,6 +43,29 @@ describe("createChessStudyPkc", () => {
     expect(playable).not.toContain("var Chess = module.exports.Chess");
   });
 
+  it("preserves multiplayer in config (not only roomId)", () => {
+    const doc = createChessStudyDocument({
+      title: "MP",
+      mode: "multiplayer",
+      embedPlayer: true,
+    });
+    // Deprecated top-level mode is play|puzzle only.
+    expect(doc.games[0]?.mode).toBe("play");
+    expect(doc.games[0]?.config).toMatchObject({
+      mode: "multiplayer",
+      multiplayer: true,
+    });
+    const html = doc.games[0]?.module?.documentHtml ?? "";
+    expect(html).toContain('"mode":"multiplayer"');
+    expect(html).toContain('"multiplayer":true');
+
+    const loaded = unpackStudyPkc(packStudyPkc(doc));
+    expect(loaded.games[0]?.config).toMatchObject({
+      mode: "multiplayer",
+      multiplayer: true,
+    });
+  });
+
   it("can omit embedded module when requested", () => {
     const doc = createChessStudyDocument({ title: "Bare", embedPlayer: false });
     expect(doc.games[0]?.player).toBeUndefined();

@@ -1,7 +1,7 @@
 import { CHESS_JS_CJS } from "./chess-js-embed.js";
 import type { StudyGameDifficulty, StudyGamePlayer } from "../../study-types.js";
 
-export const CHESS_PLAYER_VERSION = 3 as const;
+export const CHESS_PLAYER_VERSION = 4 as const;
 
 export type ChessPlayerConfig = {
   title?: string;
@@ -9,7 +9,9 @@ export type ChessPlayerConfig = {
   pgn?: string;
   playerColor?: "w" | "b";
   difficulty?: StudyGameDifficulty;
-  mode?: "play" | "puzzle";
+  mode?: "play" | "puzzle" | "multiplayer";
+  /** When set (or mode is multiplayer), engine is off and moves sync via host bridge. */
+  roomId?: string;
 };
 
 function escapeForScriptJson(value: unknown): string {
@@ -74,6 +76,38 @@ body {
   flex-wrap: nowrap;
   align-items: center;
   gap: 4px;
+}
+.session-bar {
+  display: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+  background: var(--panel);
+  flex-shrink: 0;
+}
+.session-bar.visible { display: flex; }
+.session-bar input {
+  flex: 1 1 120px;
+  min-width: 80px;
+  font: inherit;
+  font-size: 0.78rem;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 5px 8px;
+}
+.session-bar .btn-text {
+  width: auto;
+  height: auto;
+  padding: 5px 10px;
+}
+.session-bar .hint {
+  flex: 1 1 100%;
+  color: var(--muted);
+  font-size: 0.72rem;
 }
 .btn, select {
   font: inherit;
@@ -202,7 +236,8 @@ label.diff select {
 
 const PLAYER_APP_JS = `
 (function () {
-  const CFG = window.__PKC_CHESS__ || {};
+  const bootGame = (window.__PKC_GAME__ && window.__PKC_GAME__.config) || {};
+  const CFG = Object.assign({}, bootGame, window.__PKC_CHESS__ || {});
   const PIECE_GLYPH = {
     wp: "♙", wn: "♘", wb: "♗", wr: "♖", wq: "♕", wk: "♔",
     bp: "♟", bn: "♞", bb: "♝", br: "♜", bq: "♛", bk: "♚",
@@ -219,6 +254,10 @@ const PLAYER_APP_JS = `
   const castleKBtn = document.getElementById("castle-k");
   const castleQBtn = document.getElementById("castle-q");
   const closeBtn = document.getElementById("close");
+  const sessionBar = document.getElementById("session-bar");
+  const peerInput = document.getElementById("peer-id");
+  const inviteBtn = document.getElementById("invite");
+  const sessionHint = document.getElementById("session-hint");
 
   let chess = new Chess();
   let selected = null;
@@ -228,6 +267,13 @@ const PLAYER_APP_JS = `
   let difficulty = Number(CFG.difficulty) || 3;
   let playerColor = CFG.playerColor === "b" ? "b" : "w";
   let lastMove = null;
+  let roomId = typeof CFG.roomId === "string" ? CFG.roomId : "";
+  // Prefer explicit flags from pack config / host boot. Deprecated top-level
+  // ChessGameSpec.mode is only "play"|"puzzle" and must not be required here.
+  let multiplayer =
+    CFG.mode === "multiplayer" ||
+    CFG.multiplayer === true ||
+    (typeof roomId === "string" && roomId.length > 0);
 
   titleEl.textContent = CFG.title || "Chess";
   diffSelect.value = String(Math.min(5, Math.max(1, difficulty)));
@@ -235,10 +281,141 @@ const PLAYER_APP_JS = `
   function post(type, payload) {
     try {
       if (window.parent && window.parent !== window) {
-        window.parent.postMessage({ source: "pkc-game", type, ...payload }, "*");
+        window.parent.postMessage({ source: "pkc-game", type, ...(payload || {}) }, "*");
       }
     } catch (_) {}
   }
+
+  function isLiveRoom() {
+    return multiplayer && typeof roomId === "string" && roomId.length > 0;
+  }
+
+  function syncSessionUi() {
+    if (sessionBar) {
+      sessionBar.classList.add("visible");
+    }
+    if (diffSelect) {
+      diffSelect.disabled = multiplayer;
+      diffSelect.title = multiplayer ? "Difficulty locked in multiplayer" : "Difficulty";
+    }
+    if (inviteBtn) {
+      inviteBtn.disabled = isLiveRoom();
+      inviteBtn.textContent = isLiveRoom() ? "In room" : "Invite";
+    }
+    if (peerInput) {
+      peerInput.disabled = isLiveRoom();
+    }
+    if (sessionHint) {
+      if (isLiveRoom()) {
+        sessionHint.textContent = "Room " + roomId + " · you play " + (playerColor === "w" ? "White" : "Black");
+      } else if (multiplayer) {
+        sessionHint.textContent = "Waiting for host room / peer…";
+      } else {
+        sessionHint.textContent = "Invite a peer to mirror this board (host relays moves).";
+      }
+    }
+  }
+
+  function broadcastMove(from, to, promotion) {
+    if (!isLiveRoom()) return;
+    post("session-send", {
+      roomId: roomId,
+      payload: {
+        v: 1,
+        kind: "move",
+        move: { from: from, to: to, promotion: promotion },
+        fen: chess.fen(),
+        fromColor: playerColor,
+      },
+    });
+  }
+
+  function applyRemotePayload(payload) {
+    if (!payload || payload.v !== 1) return;
+    if (payload.kind === "resign") {
+      updateStatus("Opponent resigned");
+      return;
+    }
+    if (payload.kind === "fen" && typeof payload.fen === "string") {
+      try {
+        chess = new Chess(payload.fen);
+        lastMove = null;
+        selected = null;
+        legalTargets.clear();
+        thinking = false;
+        render();
+        updateStatus("Board synced");
+      } catch (_) {}
+      return;
+    }
+    if (payload.kind === "move" && payload.move && payload.move.from && payload.move.to) {
+      try {
+        const result = chess.move({
+          from: payload.move.from,
+          to: payload.move.to,
+          promotion: payload.move.promotion || undefined,
+        });
+        if (!result) return;
+        lastMove = { from: result.from, to: result.to };
+        selected = null;
+        legalTargets.clear();
+        thinking = false;
+        render();
+      } catch (_) {}
+    }
+  }
+
+  function onHostMessage(event) {
+    const data = event && event.data;
+    if (!data || data.source !== "pkc-game" || typeof data.type !== "string") return;
+    if (data.type === "close") {
+      post("close");
+      return;
+    }
+    if (data.type === "invite-accepted") {
+      multiplayer = true;
+      if (typeof data.roomId === "string" && data.roomId) roomId = data.roomId;
+      if (data.playerColor === "w" || data.playerColor === "b") {
+        playerColor = data.playerColor;
+        flipped = playerColor === "b";
+      }
+      syncSessionUi();
+      render();
+      updateStatus("Peer joined");
+      if (isLiveRoom()) {
+        post("session-send", {
+          roomId: roomId,
+          payload: { v: 1, kind: "fen", fen: chess.fen(), fromColor: playerColor },
+        });
+      }
+      return;
+    }
+    if (data.type === "invite-received") {
+      multiplayer = true;
+      if (typeof data.roomId === "string" && data.roomId) roomId = data.roomId;
+      if (data.role === "w" || data.role === "b") {
+        playerColor = data.role;
+        flipped = playerColor === "b";
+      }
+      syncSessionUi();
+      render();
+      updateStatus("Invite received");
+      return;
+    }
+    if (data.type === "session-message") {
+      applyRemotePayload(data.payload);
+      return;
+    }
+    if (data.type === "peer-joined") {
+      updateStatus("Peer joined");
+      return;
+    }
+    if (data.type === "peer-left") {
+      updateStatus("Peer left");
+    }
+  }
+
+  window.addEventListener("message", onHostMessage);
 
   function depthForDifficulty(d) {
     if (d <= 1) return 1;
@@ -396,6 +573,7 @@ const PLAYER_APP_JS = `
       selected = null;
       legalTargets.clear();
       render();
+      broadcastMove(move.from, move.to, move.promotion);
       maybeEngineMove();
     } catch (_) {
       selected = null;
@@ -430,8 +608,13 @@ const PLAYER_APP_JS = `
       cell.addEventListener("click", function () { onSquareClick(sq); });
       boardEl.appendChild(cell);
     }
-    undoBtn.disabled = thinking || difficulty >= 4 || chess.history().length === 0;
-    undoBtn.title = difficulty >= 4 ? "Undo unavailable on difficulty 4–5" : "Undo";
+    undoBtn.disabled =
+      multiplayer || thinking || difficulty >= 4 || chess.history().length === 0;
+    undoBtn.title = multiplayer
+      ? "Undo unavailable in multiplayer"
+      : difficulty >= 4
+        ? "Undo unavailable on difficulty 4–5"
+        : "Undo";
     syncCastleButtons();
     updateStatus();
   }
@@ -451,11 +634,13 @@ const PLAYER_APP_JS = `
           moving.type === "p" &&
           ((moving.color === "w" && sq[1] === "8") || (moving.color === "b" && sq[1] === "1"));
         try {
-          chess.move({ from: from, to: sq, promotion: isPromo ? "q" : undefined });
+          const promo = isPromo ? "q" : undefined;
+          chess.move({ from: from, to: sq, promotion: promo });
           lastMove = { from: from, to: sq };
           selected = null;
           legalTargets.clear();
           render();
+          broadcastMove(from, sq, promo);
           maybeEngineMove();
         } catch (_) {
           selected = null;
@@ -484,6 +669,10 @@ const PLAYER_APP_JS = `
   }
 
   function maybeEngineMove() {
+    if (multiplayer || isLiveRoom()) {
+      updateStatus();
+      return;
+    }
     if (chess.isGameOver() || chess.turn() === playerColor) {
       updateStatus();
       return;
@@ -528,7 +717,7 @@ const PLAYER_APP_JS = `
 
   newBtn.addEventListener("click", reset);
   undoBtn.addEventListener("click", function () {
-    if (thinking || difficulty >= 4) return;
+    if (multiplayer || thinking || difficulty >= 4) return;
     chess.undo();
     if (chess.turn() !== playerColor && chess.history().length > 0) chess.undo();
     const hist = chess.history({ verbose: true });
@@ -553,6 +742,7 @@ const PLAYER_APP_JS = `
     });
   }
   diffSelect.addEventListener("change", function () {
+    if (multiplayer) return;
     const n = Number(diffSelect.value);
     if (n >= 1 && n <= 5) {
       difficulty = n;
@@ -560,12 +750,27 @@ const PLAYER_APP_JS = `
       render();
     }
   });
+  if (inviteBtn) {
+    inviteBtn.addEventListener("click", function () {
+      const peerUserId = peerInput && peerInput.value ? String(peerInput.value).trim() : "";
+      if (!peerUserId) {
+        updateStatus("Enter a peer user id");
+        return;
+      }
+      multiplayer = true;
+      syncSessionUi();
+      post("invite", { peerUserId: peerUserId });
+      updateStatus("Invite sent");
+    });
+  }
   closeBtn.addEventListener("click", function () {
     post("close");
   });
 
+  syncSessionUi();
   reset();
   post("ready", { title: CFG.title || "Chess" });
+  post("presence-subscribe");
 })();
 `.trim();
 
@@ -574,13 +779,17 @@ const PLAYER_APP_JS = `
  * Includes chess.js rules engine, minimax AI, board CSS, and UI controls.
  */
 export function buildChessCartridgeHtml(config: ChessPlayerConfig = {}): string {
+  const multiplayer =
+    config.mode === "multiplayer" || !!(config.roomId && config.roomId.length);
   const boot = {
     title: config.title ?? "Chess",
     fen: config.fen,
     pgn: config.pgn,
     playerColor: config.playerColor ?? "w",
     difficulty: config.difficulty ?? 3,
-    mode: config.mode ?? "play",
+    mode: multiplayer ? "multiplayer" : config.mode === "puzzle" ? "puzzle" : "play",
+    multiplayer,
+    ...(config.roomId ? { roomId: config.roomId } : {}),
   };
 
   return `<!DOCTYPE html>
@@ -626,6 +835,11 @@ export function buildChessCartridgeHtml(config: ChessPlayerConfig = {}): string 
       </button>
     </div>
   </header>
+  <div class="session-bar" id="session-bar">
+    <input id="peer-id" type="text" placeholder="Peer user id" aria-label="Peer user id" autocomplete="off" />
+    <button type="button" class="btn btn-text" id="invite">Invite</button>
+    <span class="hint" id="session-hint">Invite a peer to mirror this board (host relays moves).</span>
+  </div>
   <div class="board-wrap">
     <div id="board" class="board" role="grid" aria-label="Chess board"></div>
   </div>

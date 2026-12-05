@@ -66,6 +66,7 @@ function remapMcq(docIdx: number, mcq: Mcq): Mcq {
     ...mcq,
     id: prefixId(docIdx, mcq.id),
     blockId: prefixId(docIdx, mcq.blockId),
+    imageIds: mcq.imageIds?.map((id) => prefixId(docIdx, id)),
   };
 }
 

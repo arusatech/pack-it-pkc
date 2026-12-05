@@ -1,5 +1,6 @@
 import { packStudyPkc } from "./pack-study.js";
 import { STUDY_GAME_MODULE_VERSION } from "./games/assemble-game.js";
+import { STUDY_MULTIPLAYER_BRIDGE_PERMISSIONS } from "./bridge.js";
 import { buildChessGamePlayer } from "./games/chess/build-chess-player-html.js";
 import {
   PKC_STUDY_VERSION,
@@ -15,7 +16,9 @@ export type CreateChessStudyPkcOptions = {
   pgn?: string;
   playerColor?: "w" | "b";
   difficulty?: StudyGameDifficulty;
-  mode?: "play" | "puzzle";
+  mode?: "play" | "puzzle" | "multiplayer";
+  /** Host room id when opening a mirrored multiplayer session. */
+  roomId?: string;
   id?: string;
   markdown?: string;
   /** When false, omit embedded HTML module (host cannot play). Default true. */
@@ -35,12 +38,17 @@ export function createChessStudyDocument(
   const mode = options.mode ?? "play";
   const id = options.id ?? "chess-1";
 
+  const multiplayer = mode === "multiplayer" || !!options.roomId;
+  // Cartridge reads `config.mode` / `config.multiplayer` (and roomId). The
+  // deprecated top-level `ChessGameSpec.mode` only allows "play" | "puzzle".
   const config = {
     fen: options.fen,
     pgn: options.pgn,
     playerColor,
     difficulty,
-    mode,
+    mode: multiplayer ? ("multiplayer" as const) : mode,
+    multiplayer,
+    ...(options.roomId ? { roomId: options.roomId } : {}),
   };
 
   const game: ChessGameSpec = {
@@ -51,9 +59,9 @@ export function createChessStudyDocument(
     pgn: options.pgn,
     playerColor,
     difficulty,
-    mode,
+    mode: multiplayer ? "play" : mode === "puzzle" ? "puzzle" : "play",
     config,
-    bridge: { permissions: ["close"] },
+    bridge: { permissions: [...STUDY_MULTIPLAYER_BRIDGE_PERMISSIONS] },
   };
 
   if (options.embedPlayer !== false) {
@@ -63,7 +71,8 @@ export function createChessStudyDocument(
       pgn: options.pgn,
       playerColor,
       difficulty,
-      mode,
+      mode: multiplayer ? "multiplayer" : mode === "puzzle" ? "puzzle" : "play",
+      roomId: options.roomId,
     });
     game.module = {
       version: STUDY_GAME_MODULE_VERSION,

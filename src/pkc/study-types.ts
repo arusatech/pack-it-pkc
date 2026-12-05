@@ -70,6 +70,8 @@ export interface Mcq {
   options: [string, string, string, string];
   answerIndex: 0 | 1 | 2 | 3;
   explanation?: string;
+  /** Optional figures for the question stem (asset ids in `assets`). */
+  imageIds?: string[];
 }
 
 /** Interactive game kinds embeddable in Study PKC (`chess`, `custom`, or any string). */
@@ -84,7 +86,15 @@ export type StudyGameBridgePermission =
   | "storage"
   | "tts"
   | "clipboard"
-  | "share-score";
+  | "share-score"
+  /** Host-sourced online peer list / subscribe. */
+  | "presence"
+  /** Start or accept a peer session (host creates the room). */
+  | "invite"
+  /** Send/receive opaque room messages (moves, FEN, resign, …). */
+  | "session-sync"
+  /** Host GPS / location stream for the cartridge (ride, maps, …). */
+  | "location";
 
 /**
  * @deprecated Prefer `StudyGameModule.documentHtml`. Kept for packs created before
@@ -159,6 +169,40 @@ export interface ChessGameSpec extends StudyGameSpec {
 
 export type StudyGame = StudyGameSpec;
 
+/** Icon shown in the model list. Emoji, or a small image already in `assets`. */
+export interface PkcStudyIcon {
+  emoji?: string;
+  assetId?: string;
+}
+
+/** Where this pack lives in the owner's Google Drive. */
+export interface PkcStudyDrive {
+  fileId: string;
+  url: string;
+}
+
+/** Cue linking a video timeline to a block, flashcard, or MCQ. */
+export interface PkcStudyVideoCue {
+  id: string;
+  label: string;
+  target: { kind: "block" | "flash" | "mcq"; id: string };
+  /** Topic start as `mm:ss` or `hh:mm:ss`. */
+  start: string;
+  /** How long this topic runs (seconds). */
+  offsetSec: number;
+}
+
+/** Optional tutorial video (URL or packed asset) with topic cues. */
+export interface PkcStudyVideo {
+  id: string;
+  title: string;
+  /** https link the author pastes. Mutually exclusive with `assetId`. */
+  url?: string;
+  /** video/mp4 (etc.) in `assets`. Mutually exclusive with `url`. */
+  assetId?: string;
+  cues: PkcStudyVideoCue[];
+}
+
 export interface PkcStudyStats {
   blockCount: number;
   chunkCount: number;
@@ -172,6 +216,14 @@ export interface PkcStudyDocument {
   version: typeof PKC_STUDY_VERSION;
   title?: string | null;
   source?: string | null;
+  /** Knowledge category id, e.g. `science`. Optional so version 3 packs stay valid. */
+  category?: string;
+  /** List icon. Missing on packs built before this field. */
+  icon?: PkcStudyIcon;
+  /** Owner's Drive copy. Missing until the pack is uploaded. */
+  drive?: PkcStudyDrive;
+  /** Tutorial videos + cues. Missing on packs built before this field. */
+  videos?: PkcStudyVideo[];
   createdAt: string;
   markdown: string;
   blocks: StudyBlock[];

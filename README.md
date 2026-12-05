@@ -8,6 +8,79 @@
 
 Installable TypeScript library: convert documents to Markdown, edit PDF blocks, pack **Study PKC v3** (RAG + flash + MCQ), and run **offline KYC** verification with QR proof.
 
+The Study PKC file format (one container, interactive games, chess multiplayer + ride bridge) is documented in [PKC_FORMAT.md](PKC_FORMAT.md).
+
+## Peer-to-peer play (new in 1.5.0)
+
+The PKC file itself does **no networking** — it is only the game. Optional WebRTC sessions live in a separate subpath; the host app supplies signalling (lobby / QR) and STUN.
+
+```typescript
+import {
+  createP2pHost,
+  joinP2pSession,
+  MemorySignallingHub, // tests / local only
+} from "@annadata/pack-it-pkc/p2p";
+
+const hub = new MemorySignallingHub(); // replace with app MQTT/QR signalling
+const host = createP2pHost({
+  packId: "Games/Chess.pkc",
+  game: "chess",
+  maxPlayers: 2, // duel; cards group: up to 6
+  displayName: "Alice",
+  signalling: hub.createAdapter("alice"),
+  transportKind: "memory", // omit in production → RTCPeerConnection
+});
+const invite = host.createInvite(); // app carries offer/ICE via sendSignal
+
+const guest = joinP2pSession({
+  invite,
+  displayName: "Bob",
+  signalling: hub.createAdapter("bob"),
+  transportKind: "memory",
+});
+// After status === "connected", host validates every move with chess.js:
+host.sendMove("e4");
+guest.sendMove("e5");
+```
+
+Chess is a **duel** (host + 1 guest). Cards use **group** mode (host + up to 5 guests; host relays). No TURN by default — fail with `could not connect directly` if ICE cannot find a path.
+
+### Ride cartridge (nearby request → first-wins lock → live GPS)
+
+```typescript
+import {
+  createRideStudyPkc,
+  resolvePlayableGameHtml,
+  RideLockRegistry,
+  handleRideCartMessage,
+  buildHostLocationMessage,
+  buildHostPresenceMessage,
+  filterNearbyUsers,
+} from "@annadata/pack-it-pkc";
+
+const { document, pkc } = createRideStudyPkc({
+  title: "City Ride",
+  userId: "user-1", // host should also inject at Play time via __PKC_GAME__.config
+  role: "rider",
+});
+const html = resolvePlayableGameHtml(document.games[0]!);
+
+// Host iframe message handler (sketch):
+const registry = new RideLockRegistry();
+window.addEventListener("message", (ev) => {
+  const result = handleRideCartMessage(ev.data, {
+    fromUserId: "user-1",
+    registry,
+  });
+  if (!result) return;
+  for (const out of result.outbound) {
+    // deliver out.message via your realtime layer (nearby / room / users)
+  }
+});
+// Push GPS + nearby: iframe.contentWindow.postMessage(buildHostLocationMessage({...}), "*")
+// iframe.contentWindow.postMessage(buildHostPresenceMessage(filterNearbyUsers(users, me, 5000)), "*")
+```
+
 ## What's new in v1.4.0
 
 - All text generation (study chat, flash answers, math/chem assist) tries the phone's built-in model first: **Apple Intelligence** on iOS, **Gemini Nano** on Android. It falls back to SmolLM2 GGUF only when the built-in model can't answer. The GGUF chat model is downloaded/loaded only on that fallback. Embeddings stay on BGE GGUF.
@@ -81,6 +154,7 @@ npm install ../pack-it-pkc
 | `@annadata/pack-it-pkc/pdf/editor` | `PdfCanvasEditor` (DOM) |
 | `@annadata/pack-it-pkc/pdf/editor.css` | Editor styles |
 | `@annadata/pack-it-pkc/kyc` | `runKycVerification`, KYC PKC pack/unpack, QR sign/generate/scan |
+| `@annadata/pack-it-pkc/p2p` | WebRTC host/guest sessions (chess duel / group cards); signalling interface only |
 | `@annadata/pack-it-pkc/assets/manifest` | KaTeX + language font path helpers |
 
 ### Convert + pack

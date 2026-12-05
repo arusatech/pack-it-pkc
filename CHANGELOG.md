@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.5.0
+
+### Added
+
+- **`@annadata/pack-it-pkc/p2p`** — optional peer-to-peer session layer (WebRTC data channels). The PKC file still does no networking; the host app supplies signalling (`sendSignal` / `onSignal`) and optional STUN. No TURN by default.
+  - `createP2pHost` / `joinP2pSession`: duel (chess, 2 players) or group (cards, host + up to 5 guests).
+  - Host validates chess moves with `chess.js` and relays; group actions are host-ordered.
+  - Message envelope with seq/ack, 64 KB cap; sync via FEN + move list; memory transport for Vitest loopback.
+  - `MemorySignallingHub`, `Ride`-ready game-agnostic `sendAction` path for later reuse.
+
 ## 1.4.1
 
 ### Fixed
