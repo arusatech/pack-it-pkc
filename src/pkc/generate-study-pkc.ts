@@ -175,7 +175,8 @@ export async function generateStudyPkc(
   const icon =
     options.icon === null
       ? undefined
-      : normalizeStudyIcon(options.icon) ?? defaultPkcStudyIcon();
+      : normalizeStudyIcon(options.icon) ??
+        normalizeStudyIcon(defaultPkcStudyIcon());
 
   const draft: Omit<PkcStudyDocument, "stats"> = {
     version: PKC_STUDY_VERSION,

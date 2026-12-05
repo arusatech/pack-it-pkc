@@ -3,7 +3,7 @@ import {
   STUDY_GAME_MODULE_VERSION,
   assembleGameDocument,
 } from "./games/assemble-game.js";
-import { DEFAULT_PKC_ICON_SVG } from "./default-pkc-icon.js";
+import { defaultPkcStudyIcon } from "./default-pkc-icon.js";
 import { normalizeStudyIcon } from "./study-icon.js";
 import {
   PKC_STUDY_VERSION,
@@ -99,7 +99,7 @@ export function createCustomStudyDocument(
     options.icon === null
       ? undefined
       : normalizeStudyIcon(options.icon) ??
-        normalizeStudyIcon({ svg: DEFAULT_PKC_ICON_SVG });
+        normalizeStudyIcon(defaultPkcStudyIcon());
 
   return {
     version: PKC_STUDY_VERSION,
