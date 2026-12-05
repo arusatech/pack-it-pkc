@@ -1,6 +1,7 @@
 import { normalizeStudyGames } from "./games/assemble-game.js";
 import { packPkcV2, unpackPkcV2, type PkcBinaryAsset } from "./pack.js";
 import { studyAssetToMeta, type StudyAssetMeta } from "./study-assets.js";
+import { normalizeStudyIcon } from "./study-icon.js";
 import {
   PKC_STUDY_VERSION,
   type PkcStudyDocument,
@@ -40,6 +41,7 @@ function normalizeStudyDoc(doc: PkcStudyDocument): PkcStudyDocument {
 
 function toCatalog(doc: PkcStudyDocument): StudyCatalogJson {
   const assets = (doc.assets ?? []).map(studyAssetToMeta);
+  const icon = normalizeStudyIcon(doc.icon);
   return {
     version: doc.version,
     title: doc.title ?? null,
@@ -63,7 +65,7 @@ function toCatalog(doc: PkcStudyDocument): StudyCatalogJson {
     },
     warnings: doc.warnings,
     ...(doc.category ? { category: doc.category } : {}),
-    ...(doc.icon?.emoji || doc.icon?.assetId ? { icon: doc.icon } : {}),
+    ...(icon ? { icon } : {}),
     ...(doc.drive?.fileId ? { drive: doc.drive } : {}),
     ...(Array.isArray(doc.videos) && doc.videos.length > 0
       ? { videos: doc.videos }
@@ -133,6 +135,7 @@ export function unpackStudyPkc(data: Uint8Array): PkcStudyDocument {
     }
   }
 
+  const icon = normalizeStudyIcon(raw.icon);
   const doc: PkcStudyDocument = {
     version: PKC_STUDY_VERSION,
     title: raw.title ?? null,
@@ -158,7 +161,7 @@ export function unpackStudyPkc(data: Uint8Array): PkcStudyDocument {
     ...(typeof raw.category === "string" && raw.category.trim()
       ? { category: raw.category.trim() }
       : {}),
-    ...(raw.icon && (raw.icon.emoji || raw.icon.assetId) ? { icon: raw.icon } : {}),
+    ...(icon ? { icon } : {}),
     ...(raw.drive?.fileId
       ? { drive: { fileId: raw.drive.fileId, url: raw.drive.url || "" } }
       : {}),

@@ -8,9 +8,9 @@ This document covers one container for both study content and interactive cartri
 
 | Layer | Owns |
 |---|---|
-| **`.pkc` file** | Catalog fields, binary assets, game `module` (HTML/CSS/JS), declared `bridge.permissions` |
-| **This library** | Pack/unpack, game assemble helpers, chess/ride UI, `postMessage` contract + ride lock helpers |
-| **Host app** | Login, geo presence, GPS, invite/realtime relay, sandbox iframe, granting permissions |
+| **`.pkc` file** | Catalog fields, binary assets, game `module` (HTML/CSS/JS), declared `bridge.permissions`, optional `icon` |
+| **This library** | Schema, pack/unpack, `createCustomStudyPkc`, cartridge template, default PKC icon, assemble/play helpers, `postMessage` contract, p2p + ride **session** helpers |
+| **Host app** | Game/ride UI, sample packs on disk, login, geo presence, GPS, invite/realtime relay, sandbox iframe |
 
 There is **no** second container for multiplayer/ride and **no** networking inside `@annadata/pack-it-pkc`.
 
@@ -43,7 +43,7 @@ A `.pkc` Study file is:
 |---|---|---|
 | Title | `title` | List label |
 | Category | `category` | Optional knowledge category id |
-| Icon | `icon` | List / bubble icon (`emoji` and/or `assetId`) |
+| Icon | `icon` | List / bubble icon (`svg` preferred, else `assetId`, else `emoji`) |
 | Drive | `drive` | Optional owner Drive `{ fileId, url }` |
 | Pages | `blocks` | Text, headings, formulas, images |
 | Search | `chunks` | RAG chat |
@@ -62,11 +62,34 @@ Missing `icon`, `videos`, `category`, and `drive` are treated as absent when unp
 
 ### Icon
 
+Any host that lists `.pkc` / `.study.pkc` files should show this after `unpackStudyPkc`:
+
 ```ts
 icon?: {
-  emoji?: string;    // used when there is no image
-  assetId?: string;  // small image in assets (image/png | image/webp | image/jpeg)
+  svg?: string;      // preferred: inline <svg>…</svg> in the catalog (no binary load)
+  emoji?: string;    // text fallback when there is no svg/asset
+  assetId?: string;  // small image in assets (image/svg+xml | image/png | image/webp | image/jpeg)
 };
+```
+
+Apps set `icon` via `createCustomStudyPkc({ icon })` or `generateStudyPkc({ icon })`. When omitted, the library embeds **`DEFAULT_PKC_ICON_SVG`**. Pass `icon: null` to omit from the catalog.
+
+**Size:** list icons must never render larger than **32×32 CSS pixels**. They may shrink on dense/small rows. Pack/normalize + `resolveStudyListIcon` / `clampStudyIconSvg` enforce the SVG cap (`STUDY_LIST_ICON_MAX_PX`).
+
+Resolution order for list UIs: **`icon.svg` → `icon.assetId` → `icon.emoji` → `DEFAULT_PKC_ICON_SVG`** (pass `{ useDefault: false }` to skip the library fallback).
+
+```ts
+import {
+  unpackStudyPkc,
+  resolveStudyListIcon,
+  studyListIconToDataUrl,
+  DEFAULT_PKC_ICON_SVG,
+  STUDY_LIST_ICON_MAX_PX,
+} from "@annadata/pack-it-pkc";
+
+const doc = unpackStudyPkc(bytes);
+const icon = resolveStudyListIcon(doc); // falls back to DEFAULT_PKC_ICON_SVG
+const imgSrc = studyListIconToDataUrl(icon);
 ```
 
 ### Video tutorial
@@ -215,7 +238,7 @@ Flow:
 5. **Arrived / picked up** → phase becomes `to-dest`; destination ETA continues until complete.
 6. **Complete** or **cancel** ends the room.
 
-Library entry points for hosts: `createRideStudyPkc`, `RideLockRegistry`, `handleRideCartMessage`, `filterNearbyUsers`, `buildHostLocationMessage`, `buildHostPresenceMessage`.
+Library entry points for hosts: `createCustomStudyPkc` (app supplies ride HTML), `RideLockRegistry`, `handleRideCartMessage`, `filterNearbyUsers`, `buildHostLocationMessage`, `buildHostPresenceMessage`, `STUDY_RIDE_BRIDGE_PERMISSIONS`.
 
 ### Host responsibilities (2A)
 
@@ -229,7 +252,7 @@ Library entry points for hosts: `createRideStudyPkc`, `RideLockRegistry`, `handl
 
 Suggested row for one PKC file:
 
-- icon (`icon.assetId`, else `icon.emoji`)
+- icon via `resolveStudyListIcon` (`svg` → `assetId` → `emoji`)
 - title
 - counts from `stats`
 - video mark when `videos` has at least one cue
@@ -240,4 +263,4 @@ Opening a flash/MCQ/block that has a cue seeks the attached video. Packs without
 
 - **Container**: `PKC\x02` for Study packs with binary assets.
 - **Study schema**: `version: 3` in the catalog (`PKC_STUDY_VERSION`). New optional fields (`icon`, `videos`, `category`, `drive`, MCQ `imageIds`, richer `bridge.permissions`) do not bump the catalog version; older readers ignore unknown keys, and this library treats missing optionals as empty.
-- **Game module**: `STUDY_GAME_MODULE_VERSION` gates assemble/bridge expectations for stitched modules; chess player HTML uses `CHESS_PLAYER_VERSION` internally.
+- **Game module**: `STUDY_GAME_MODULE_VERSION` gates assemble/bridge expectations for stitched modules. Host apps own cartridge HTML; use `buildStudyGameCartridgeTemplate` as a starter.

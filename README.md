@@ -6,13 +6,71 @@
 [![Support: ANNADATA.AI](https://img.shields.io/badge/AI-ANNADATA.AI-orange.svg)](https://annadata.ai/)
 [![Principal Engineer / Architect: Mr. Yakub Mohammad](https://img.shields.io/badge/Principal%20Architect-Mr.%20Yakub%20Mohammad-blue.svg)](https://annadata.ai/)
 
-Installable TypeScript library: convert documents to Markdown, edit PDF blocks, pack **Study PKC v3** (RAG + flash + MCQ), and run **offline KYC** verification with QR proof.
+Installable TypeScript library for host apps (Annadata, PKC tool, or any other). Two pillars:
 
-The Study PKC file format (one container, interactive games, chess multiplayer + ride bridge) is documented in [PKC_FORMAT.md](PKC_FORMAT.md).
+1. **Documents (core)** — decode/parse PDFs and other files into structured sections, images, markdown, and Study PKC (RAG + flash + MCQ).
+2. **Game packing (lean)** — schema, cartridge template, default PKC icon, and `createCustomStudyPkc`. **Game UIs** stay in the app.
 
-## Peer-to-peer play (new in 1.5.0)
+The Study PKC file format is documented in [PKC_FORMAT.md](PKC_FORMAT.md). Game authoring: [docs/DEVELOPING_STUDY_GAME_PKC.md](docs/DEVELOPING_STUDY_GAME_PKC.md).
 
-The PKC file itself does **no networking** — it is only the game. Optional WebRTC sessions live in a separate subpath; the host app supplies signalling (lobby / QR) and STUN.
+### Document / PDF pipeline (MuPDF + OCR)
+
+Apps pass PDF **bytes**; this library owns extraction (no need for the app to embed MuPDF itself):
+
+| Need | API |
+|------|-----|
+| PDF → structured blocks (text, headings, images, formulas, bboxes) | `extractPdfBlocks` / `extractPdfPageBlocks` ([MuPDF.js](https://www.npmjs.com/package/mupdf)) |
+| Words / layout for forms & regions | `pageToWords`, `extractFormSegmentsFromWords`, `processBlockRegionFromPdf` |
+| PDF → markdown | `extractPdfMarkdown` or `MarkItDown` / `convertBytes` |
+| Page raster / editor | `renderPdfPageDataUrl`, `PdfCanvasEditor` (`@annadata/pack-it-pkc/pdf/editor`) |
+| Blocks → Study PKC v3 | `generateStudyPkc(pdfBlocks)` or `generateStudyPkcFromBytes(bytes, meta)` |
+| Scanned ID / image OCR (KYC) | `@annadata/pack-it-pkc/kyc` — Tesseract OCR + parsers (separate entry so hosts that skip KYC do not pull OCR/ONNX) |
+
+```typescript
+import {
+  extractPdfBlocks,
+  generateStudyPkc,
+  generateStudyPkcFromBytes,
+} from "@annadata/pack-it-pkc";
+
+// Prefer the one-shot path for uploads:
+const { document, pkc } = await generateStudyPkcFromBytes(pdfBytes, {
+  filename: "chapter.pdf",
+  extension: ".pdf",
+});
+
+// Or extract first (e.g. edit in PdfCanvasEditor), then pack:
+const { blocks } = await extractPdfBlocks(pdfBytes, { filename: "chapter.pdf" });
+const packed = await generateStudyPkc(blocks, { title: "Chapter 1" });
+```
+
+Peer dep: **`mupdf`**. Scanned-page OCR for KYC uses **`tesseract.js`** on the `/kyc` subpath.
+
+## Pack a game cartridge (host apps)
+
+```typescript
+import {
+  createCustomStudyPkc,
+  resolvePlayableGameHtml,
+  STUDY_MULTIPLAYER_BRIDGE_PERMISSIONS,
+} from "@annadata/pack-it-pkc";
+
+const { document, pkc } = createCustomStudyPkc({
+  title: "My Game",
+  kind: "chess", // any string your app understands
+  html: "<!-- your cartridge markup -->",
+  css: "/* … */",
+  js: "/* reads window.__PKC_GAME__; postMessage to host */",
+  bridge: { permissions: [...STUDY_MULTIPLAYER_BRIDGE_PERMISSIONS] },
+  icon: { svg: "<svg viewBox='0 0 24 24'>…</svg>" }, // ≤32×32 after clamp
+  config: { mode: "multiplayer" },
+});
+const html = resolvePlayableGameHtml(document.games[0]!);
+```
+
+## Peer-to-peer play
+
+The `.pkc` file does **no networking**. Optional WebRTC sessions live in `@annadata/pack-it-pkc/p2p`; the host app supplies signalling (lobby / QR) and STUN.
 
 ```typescript
 import {
@@ -21,16 +79,16 @@ import {
   MemorySignallingHub, // tests / local only
 } from "@annadata/pack-it-pkc/p2p";
 
-const hub = new MemorySignallingHub(); // replace with app MQTT/QR signalling
+const hub = new MemorySignallingHub();
 const host = createP2pHost({
   packId: "Games/Chess.pkc",
   game: "chess",
-  maxPlayers: 2, // duel; cards group: up to 6
+  maxPlayers: 2,
   displayName: "Alice",
   signalling: hub.createAdapter("alice"),
-  transportKind: "memory", // omit in production → RTCPeerConnection
+  transportKind: "memory",
 });
-const invite = host.createInvite(); // app carries offer/ICE via sendSignal
+const invite = host.createInvite();
 
 const guest = joinP2pSession({
   invite,
@@ -38,34 +96,30 @@ const guest = joinP2pSession({
   signalling: hub.createAdapter("bob"),
   transportKind: "memory",
 });
-// After status === "connected", host validates every move with chess.js:
-host.sendMove("e4");
-guest.sendMove("e5");
 ```
 
-Chess is a **duel** (host + 1 guest). Cards use **group** mode (host + up to 5 guests; host relays). No TURN by default — fail with `could not connect directly` if ICE cannot find a path.
-
-### Ride cartridge (nearby request → first-wins lock → live GPS)
+### Ride session helpers (no UI in this library)
 
 ```typescript
 import {
-  createRideStudyPkc,
-  resolvePlayableGameHtml,
   RideLockRegistry,
   handleRideCartMessage,
   buildHostLocationMessage,
   buildHostPresenceMessage,
   filterNearbyUsers,
+  STUDY_RIDE_BRIDGE_PERMISSIONS,
+  createCustomStudyPkc,
 } from "@annadata/pack-it-pkc";
 
-const { document, pkc } = createRideStudyPkc({
-  title: "City Ride",
-  userId: "user-1", // host should also inject at Play time via __PKC_GAME__.config
-  role: "rider",
+// App owns the ride HTML/CSS/JS; library owns lock/ETA/GPS message helpers.
+const { pkc } = createCustomStudyPkc({
+  kind: "ride",
+  html: rideHtml,
+  css: rideCss,
+  js: rideJs,
+  bridge: { permissions: [...STUDY_RIDE_BRIDGE_PERMISSIONS] },
 });
-const html = resolvePlayableGameHtml(document.games[0]!);
 
-// Host iframe message handler (sketch):
 const registry = new RideLockRegistry();
 window.addEventListener("message", (ev) => {
   const result = handleRideCartMessage(ev.data, {
@@ -74,11 +128,9 @@ window.addEventListener("message", (ev) => {
   });
   if (!result) return;
   for (const out of result.outbound) {
-    // deliver out.message via your realtime layer (nearby / room / users)
+    // deliver via your realtime layer
   }
 });
-// Push GPS + nearby: iframe.contentWindow.postMessage(buildHostLocationMessage({...}), "*")
-// iframe.contentWindow.postMessage(buildHostPresenceMessage(filterNearbyUsers(users, me, 5000)), "*")
 ```
 
 ## What's new in v1.4.0
@@ -148,13 +200,13 @@ npm install ../pack-it-pkc
 
 | Import | Use |
 |--------|-----|
-| `@annadata/pack-it-pkc` | `MarkItDown`, converters, PDF extract, `generateStudyPkc`, `packToPkc` / `packStudyPkc`, model catalog/download |
+| `@annadata/pack-it-pkc` | Convert/pack Study PKC; **games packing**: `createCustomStudyPkc`, `buildStudyGameCartridgeTemplate`, `DEFAULT_PKC_ICON_SVG`, `resolveStudyListIcon`; RAG chat; model catalog/download |
 | `@annadata/pack-it-pkc/inference/local-llm` | `createHybridCapacitorProvider` (recommended on Capacitor native) |
 | `@annadata/pack-it-pkc/inference/capacitor` | `CapacitorGgufProvider` (GGUF only) |
 | `@annadata/pack-it-pkc/pdf/editor` | `PdfCanvasEditor` (DOM) |
 | `@annadata/pack-it-pkc/pdf/editor.css` | Editor styles |
 | `@annadata/pack-it-pkc/kyc` | `runKycVerification`, KYC PKC pack/unpack, QR sign/generate/scan |
-| `@annadata/pack-it-pkc/p2p` | WebRTC host/guest sessions (chess duel / group cards); signalling interface only |
+| `@annadata/pack-it-pkc/p2p` | WebRTC host/guest sessions; signalling interface only |
 | `@annadata/pack-it-pkc/assets/manifest` | KaTeX + language font path helpers |
 
 ### Convert + pack

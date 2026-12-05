@@ -152,7 +152,13 @@ export interface StudyGameSpec {
   player?: StudyGamePlayer;
 }
 
-/** First-party chess cartridge (same module path as custom games). */
+/**
+ * Legacy chess-shaped game fields on older Study packs.
+ * New cartridges should use plain `StudyGameSpec` + `config` and app-owned HTML.
+ * Kept so unpack/normalize can migrate top-level fen/pgn into `config`.
+ *
+ * @deprecated Prefer `StudyGameSpec` with `config: { fen, pgn, … }`.
+ */
 export interface ChessGameSpec extends StudyGameSpec {
   kind: "chess";
   /** @deprecated Prefer config.fen — kept for older packs / helpers. */
@@ -169,9 +175,23 @@ export interface ChessGameSpec extends StudyGameSpec {
 
 export type StudyGame = StudyGameSpec;
 
-/** Icon shown in the model list. Emoji, or a small image already in `assets`. */
+/**
+ * Icon shown when a host lists PKC files (file picker / model list).
+ * Prefer inline `svg` so listing does not need to load binary assets.
+ * Raster / SVG bytes can still use `assetId` into `assets`.
+ *
+ * Display contract: never larger than 32×32 CSS pixels (may scale down on
+ * dense / small rows). Pack-time + `resolveStudyListIcon` clamp SVG markup.
+ */
 export interface PkcStudyIcon {
+  /**
+   * Compact SVG markup (`<svg …>…</svg>`). Preferred for list UIs.
+   * Intrinsic size is clamped to ≤32×32; hosts may shrink further with CSS.
+   */
+  svg?: string;
+  /** Fallback when there is no svg/asset (e.g. "🧪"). */
   emoji?: string;
+  /** Small image in `assets` (`image/svg+xml` | `image/png` | `image/webp` | `image/jpeg`). */
   assetId?: string;
 }
 

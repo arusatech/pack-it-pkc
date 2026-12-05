@@ -66,6 +66,9 @@ export function normalizeStudyGame(game: StudyGame): StudyGame {
     };
   }
 
+  // Legacy schema migration for older packs that stored chess fields on the
+  // game object instead of `config`. Not a first-party chess UI — hosts own
+  // cartridge HTML; this only preserves playable config on unpack/normalize.
   if (out.kind === "chess") {
     const chess = out as StudyGame & {
       fen?: string;
@@ -74,8 +77,6 @@ export function normalizeStudyGame(game: StudyGame): StudyGame {
       difficulty?: number;
       mode?: string;
     };
-    // Defaults first; existing config wins (so config.mode "multiplayer" is kept
-    // even when deprecated top-level ChessGameSpec.mode is only "play"|"puzzle").
     out.config = {
       fen: chess.fen,
       pgn: chess.pgn,
@@ -105,7 +106,7 @@ export function normalizeStudyGames(games: StudyGame[] | undefined): StudyGame[]
 
 /**
  * Stitch module parts into a single HTML document for sandboxed iframe mount.
- * Prefer `documentHtml` when present (first-party chess bundles).
+ * Prefer `documentHtml` when present (self-contained cartridges).
  */
 export function assembleGameDocument(
   module: StudyGameModule,
@@ -122,8 +123,9 @@ export function assembleGameDocument(
 
   if (module.documentHtml?.trim()) {
     const doc = module.documentHtml.trim();
-    // Self-contained documents (chess, etc.) already boot themselves — do not
-    // inject a second script that can disturb parsing or duplicate globals.
+    // Self-contained documents already boot themselves — do not inject a
+    // second script that can disturb parsing or duplicate globals.
+    // `__PKC_CHESS__` is a legacy boot marker kept for older packed cartridges.
     if (
       doc.includes("__PKC_GAME__") ||
       doc.includes("__PKC_CHESS__") ||

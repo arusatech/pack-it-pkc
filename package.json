@@ -96,10 +96,8 @@
   ],
   "scripts": {
     "build": "tsup && node scripts/copy-plugin-assets.mjs",
-    "embed:chess": "node scripts/embed-chess-js.mjs",
     "prepublishOnly": "npm run build && npm test",
     "dev": "tsup --watch",
-    "write:sample-games": "npm run build && node scripts/write-sample-game-packs.mjs",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:manual": "vite --config test/manual-convert/vite.config.ts"

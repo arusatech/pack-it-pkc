@@ -93,17 +93,6 @@ export {
   type RideLockRecord,
 } from "./ride/ride-session.js";
 export {
-  createRideStudyDocument,
-  createRideStudyPkc,
-  type CreateRideStudyPkcOptions,
-} from "./ride/create-ride-pkc.js";
-export {
-  buildRideModule,
-  RIDE_MODULE_VERSION,
-  type RideConfig,
-  type RideRole,
-} from "./ride/build-ride-module.js";
-export {
   handleRideCartMessage,
   buildHostLocationMessage,
   buildHostPresenceMessage,
@@ -131,6 +120,20 @@ export {
 
 export { packStudyPkc, unpackStudyPkc } from "./pack-study.js";
 export {
+  hasStudyIcon,
+  normalizeStudyIcon,
+  clampStudyIconSvg,
+  resolveStudyListIcon,
+  studyListIconToDataUrl,
+  STUDY_LIST_ICON_MAX_PX,
+  type ResolvedStudyListIcon,
+  type ResolveStudyListIconOptions,
+} from "./study-icon.js";
+export {
+  DEFAULT_PKC_ICON_SVG,
+  defaultPkcStudyIcon,
+} from "./default-pkc-icon.js";
+export {
   mergeStudyDocuments,
   mergeStudyPkcFiles,
   type MergeStudySource,
@@ -149,55 +152,17 @@ export {
   type AssembleGameDocumentOptions,
 } from "./games/assemble-game.js";
 export {
-  createChessStudyDocument,
-  createChessStudyPkc,
-  type CreateChessStudyPkcOptions,
-} from "./create-chess-pkc.js";
+  STUDY_GAME_CARTRIDGE_TEMPLATE_HTML,
+  STUDY_GAME_CARTRIDGE_TEMPLATE_CSS,
+  STUDY_GAME_CARTRIDGE_TEMPLATE_JS,
+  STUDY_GAME_DEFAULT_BRIDGE,
+  buildStudyGameCartridgeTemplate,
+} from "./games/cartridge-template.js";
 export {
   createCustomStudyDocument,
   createCustomStudyPkc,
   type CreateCustomStudyPkcOptions,
 } from "./create-custom-pkc.js";
-export {
-  createBallSortStudyDocument,
-  createBallSortStudyPkc,
-  type CreateBallSortStudyPkcOptions,
-} from "./create-ball-sort-pkc.js";
-export {
-  buildBallSortModule,
-  BALL_SORT_VERSION,
-  type BallSortConfig,
-} from "./games/ball-sort/build-ball-sort-module.js";
-export {
-  createSudokuStudyDocument,
-  createSudokuStudyPkc,
-  type CreateSudokuStudyPkcOptions,
-} from "./create-sudoku-pkc.js";
-export {
-  buildSudokuModule,
-  SUDOKU_VERSION,
-  type SudokuConfig,
-  type SudokuDifficulty,
-} from "./games/sudoku/build-sudoku-module.js";
-export {
-  createTicTacToeStudyDocument,
-  createTicTacToeStudyPkc,
-  type CreateTicTacToeStudyPkcOptions,
-} from "./create-tic-tac-toe-pkc.js";
-export {
-  buildTicTacToeModule,
-  TIC_TAC_TOE_VERSION,
-  type TicTacToeConfig,
-  type TicTacToeMode,
-  type TicTacToeMark,
-  type TicTacToeDifficulty,
-} from "./games/tic-tac-toe/build-tic-tac-toe-module.js";
-export {
-  buildChessCartridgeHtml,
-  buildChessGamePlayer,
-  CHESS_PLAYER_VERSION,
-  type ChessPlayerConfig,
-} from "./games/chess/build-chess-player-html.js";
 export { blocksToStudyDocumentParts, toStudyBlock } from "./study-from-blocks.js";
 export {
   chunkStudyBlocks,

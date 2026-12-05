@@ -3,9 +3,12 @@ import {
   STUDY_GAME_MODULE_VERSION,
   assembleGameDocument,
 } from "./games/assemble-game.js";
+import { DEFAULT_PKC_ICON_SVG } from "./default-pkc-icon.js";
+import { normalizeStudyIcon } from "./study-icon.js";
 import {
   PKC_STUDY_VERSION,
   type PkcStudyDocument,
+  type PkcStudyIcon,
   type StudyGameAsset,
   type StudyGameBridge,
   type StudyGameKind,
@@ -18,6 +21,12 @@ export type CreateCustomStudyPkcOptions = {
   kind?: StudyGameKind;
   id?: string;
   markdown?: string;
+  /**
+   * List icon for host file pickers. Prefer `{ svg: "<svg…>" }` (clamped to ≤32×32).
+   * When omitted, the canonical PKC cartridge SVG (`DEFAULT_PKC_ICON_SVG`) is used.
+   * Pass `null` to omit the icon entirely.
+   */
+  icon?: PkcStudyIcon | null;
   /** Free-form config → window.__PKC_GAME__.config */
   config?: Record<string, unknown>;
   html?: string;
@@ -32,8 +41,11 @@ export type CreateCustomStudyPkcOptions = {
 };
 
 /**
- * Build a Study PKC with a custom HTML/CSS/JS game cartridge.
- * Authors supply module parts; the host assembles and sandboxes them at Play.
+ * Pack any HTML/CSS/JS (or documentHtml) cartridge into a Study PKC.
+ *
+ * This is the generic game packer for **any** host app. Game UIs live in the
+ * app; this library provides schema, `createCustomStudyPkc`, assemble/play
+ * helpers, bridge, p2p, and the default PKC list icon.
  */
 export function createCustomStudyDocument(
   options: CreateCustomStudyPkcOptions = {},
@@ -62,7 +74,6 @@ export function createCustomStudyDocument(
   };
 
   if (options.validateAssemble !== false) {
-    // Fail early if the cartridge cannot be assembled.
     assembleGameDocument(module, {
       title,
       config: options.config,
@@ -83,6 +94,12 @@ export function createCustomStudyDocument(
   const markdown =
     options.markdown ??
     `# ${title}\n\nInteractive game cartridge (\`${kind}\`). Open **Play** to run the embedded HTML/CSS/JS module.\n`;
+
+  const icon =
+    options.icon === null
+      ? undefined
+      : normalizeStudyIcon(options.icon) ??
+        normalizeStudyIcon({ svg: DEFAULT_PKC_ICON_SVG });
 
   return {
     version: PKC_STUDY_VERSION,
@@ -105,6 +122,7 @@ export function createCustomStudyDocument(
       mcqCount: 0,
       gameCount: 1,
     },
+    ...(icon ? { icon } : {}),
   };
 }
 

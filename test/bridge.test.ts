@@ -7,7 +7,7 @@ import {
   isPkcGameBridgeMessage,
   parseChessSessionPayload,
 } from "../src/pkc/bridge.js";
-import { createChessStudyDocument } from "../src/pkc/create-chess-pkc.js";
+import { createCustomStudyDocument } from "../src/pkc/create-custom-pkc.js";
 import { packStudyPkc, unpackStudyPkc } from "../src/pkc/pack-study.js";
 
 describe("game bridge contract", () => {
@@ -37,7 +37,10 @@ describe("game bridge contract", () => {
     });
     expect(parseChessSessionPayload(move)).toEqual(move);
 
-    const fen = buildChessFenPayload("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", "w");
+    const fen = buildChessFenPayload(
+      "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+      "w",
+    );
     expect(parseChessSessionPayload(fen)?.kind).toBe("fen");
 
     expect(parseChessSessionPayload({ v: 1, kind: "move" })).toBeNull();
@@ -45,17 +48,21 @@ describe("game bridge contract", () => {
     expect(parseChessSessionPayload({ v: 1, kind: "fen" })).toBeNull();
   });
 
-  it("chess packs declare multiplayer bridge permissions and embed session UI", () => {
-    const doc = createChessStudyDocument({ title: "MP Chess" });
+  it("custom packs can declare multiplayer bridge permissions", () => {
+    const doc = createCustomStudyDocument({
+      title: "MP cartridge",
+      html: "<main>board</main>",
+      bridge: { permissions: [...STUDY_MULTIPLAYER_BRIDGE_PERMISSIONS] },
+      config: { mode: "multiplayer" },
+    });
     expect(doc.games[0]?.bridge?.permissions).toEqual(STUDY_MULTIPLAYER_BRIDGE_PERMISSIONS);
-    const html = doc.games[0]?.module?.documentHtml ?? "";
-    expect(html).toContain("session-send");
-    expect(html).toContain("invite");
-    expect(html).toContain("id=\"session-bar\"");
   });
 
   it("round-trips optional videos on Study PKC", () => {
-    const doc = createChessStudyDocument({ title: "With video" });
+    const doc = createCustomStudyDocument({
+      title: "With video",
+      html: "<main>hi</main>",
+    });
     doc.videos = [
       {
         id: "v1",
@@ -80,12 +87,10 @@ describe("game bridge contract", () => {
         question: "Q?",
         options: ["a", "b", "c", "d"],
         answerIndex: 0,
-        imageIds: ["img-1"],
       },
     ];
     const loaded = unpackStudyPkc(packStudyPkc(doc));
     expect(loaded.videos?.[0]?.url).toBe("https://example.com/a.mp4");
-    expect(loaded.videos?.[0]?.cues[0]?.label).toBe("Opening");
-    expect(loaded.mcqs[0]?.imageIds).toEqual(["img-1"]);
+    expect(loaded.mcqs[0]?.question).toBe("Q?");
   });
 });

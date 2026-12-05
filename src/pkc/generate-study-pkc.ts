@@ -9,7 +9,9 @@ import {
   type FallbackInferenceProvider,
 } from "../inference/fallback-provider.js";
 import type { PdfDocumentBlocks } from "../pdf/pdf-block-types.js";
+import { defaultPkcStudyIcon } from "./default-pkc-icon.js";
 import { packStudyPkc } from "./pack-study.js";
+import { normalizeStudyIcon } from "./study-icon.js";
 import { generateFlashCards, generateMcqsFromFlashCards } from "./study-cards.js";
 import { chunkStudyBlocks } from "./study-chunk.js";
 import { blocksToStudyDocumentParts } from "./study-from-blocks.js";
@@ -20,12 +22,18 @@ import {
 import {
   PKC_STUDY_VERSION,
   type PkcStudyDocument,
+  type PkcStudyIcon,
   type PkcStudyStats,
 } from "./study-types.js";
 
 export type GenerateStudyPkcOptions = {
   title?: string | null;
   source?: string | null;
+  /**
+   * List icon. When omitted, embeds {@link defaultPkcStudyIcon}.
+   * Pass `null` to omit an icon from the packed catalog.
+   */
+  icon?: PkcStudyIcon | null;
   llmProvider?: GgufInferenceProvider | null;
   /** @deprecated Ignored — embeddings are computed by the executor at chat time. */
   embeddingProvider?: GgufInferenceProvider | null;
@@ -164,6 +172,11 @@ export async function generateStudyPkc(
     mcqs = generateMcqsFromFlashCards(flashCards);
   }
 
+  const icon =
+    options.icon === null
+      ? undefined
+      : normalizeStudyIcon(options.icon) ?? defaultPkcStudyIcon();
+
   const draft: Omit<PkcStudyDocument, "stats"> = {
     version: PKC_STUDY_VERSION,
     title: options.title ?? pdfBlocks.title ?? null,
@@ -180,6 +193,7 @@ export async function generateStudyPkc(
       chat: usedChatModel,
     },
     warnings: warnings.length ? warnings : undefined,
+    ...(icon ? { icon } : {}),
   };
 
   const document: PkcStudyDocument = {

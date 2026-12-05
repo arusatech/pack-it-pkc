@@ -4,8 +4,7 @@ import {
   buildHostLocationMessage,
   buildHostPresenceMessage,
   buildRideLocationPayload,
-  createRideStudyDocument,
-  createRideStudyPkc,
+  createCustomStudyPkc,
   estimateArrivalEta,
   filterNearbyUsers,
   formatEta,
@@ -13,14 +12,13 @@ import {
   haversineMeters,
   buildRideRequestPayload,
   parseRideSessionPayload,
-  resolvePlayableGameHtml,
   ridePhaseTarget,
   RideLockRegistry,
   unpackStudyPkc,
 } from "../src/index.js";
 import { PKC_GAME_BRIDGE_SOURCE } from "../src/pkc/bridge.js";
 
-describe("ride session + pack", () => {
+describe("ride session + host helpers", () => {
   it("computes haversine, nearby list, and arrival ETA", () => {
     const a = { lat: 37.7749, lng: -122.4194 };
     const b = { lat: 37.7755, lng: -122.4188 };
@@ -137,25 +135,19 @@ describe("ride session + pack", () => {
     });
   });
 
-  it("packs a playable ride PKC with ride bridge permissions", () => {
-    const { document, pkc } = createRideStudyPkc({
+  it("apps pack ride cartridges via createCustomStudyPkc + ride bridge permissions", () => {
+    const { document, pkc } = createCustomStudyPkc({
       title: "City Ride",
-      userId: "u1",
-      role: "driver",
+      kind: "ride",
+      html: "<main id='ride'>stub</main>",
+      bridge: { permissions: [...STUDY_RIDE_BRIDGE_PERMISSIONS] },
+      config: { userId: "u1", role: "driver" },
     });
     expect(document.games[0]?.kind).toBe("ride");
     expect(document.games[0]?.bridge?.permissions).toEqual(STUDY_RIDE_BRIDGE_PERMISSIONS);
 
-    const html = resolvePlayableGameHtml(document.games[0]!);
-    expect(html).toContain("Broadcast ride request");
-    expect(html).toContain("ride-broadcast");
-    expect(html).toContain("location-subscribe");
-    expect(html).toContain("eta-pill");
-    expect(html).toContain("Available riders");
-    expect(html).toContain("Mark arrived / picked up");
-
     const loaded = unpackStudyPkc(pkc);
     expect(loaded.games[0]?.kind).toBe("ride");
-    expect(createRideStudyDocument({ title: "X" }).stats.gameCount).toBe(1);
+    expect(loaded.games[0]?.config).toMatchObject({ userId: "u1", role: "driver" });
   });
 });
