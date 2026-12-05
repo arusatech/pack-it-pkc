@@ -23,6 +23,10 @@ describe("createChessStudyPkc", () => {
     expect(document.games[0]?.module?.documentHtml).toContain("<!DOCTYPE html>");
     expect(document.games[0]?.module?.documentHtml).toContain('id="board"');
     expect(document.games[0]?.player?.html).toContain("__PKC_CHESS__");
+    // Host boot config must override pack-time __PKC_CHESS__ defaults.
+    expect(document.games[0]?.player?.html).toContain(
+      "Object.assign({}, window.__PKC_CHESS__ || {}, bootGame)",
+    );
 
     const loaded = unpackStudyPkc(pkc);
     expect(loaded.games).toHaveLength(1);

@@ -236,8 +236,9 @@ label.diff select {
 
 const PLAYER_APP_JS = `
 (function () {
+  // Pack-time defaults first; host runtime __PKC_GAME__.config wins (roomId, multiplayer, color).
   const bootGame = (window.__PKC_GAME__ && window.__PKC_GAME__.config) || {};
-  const CFG = Object.assign({}, bootGame, window.__PKC_CHESS__ || {});
+  const CFG = Object.assign({}, window.__PKC_CHESS__ || {}, bootGame);
   const PIECE_GLYPH = {
     wp: "♙", wn: "♘", wb: "♗", wr: "♖", wq: "♕", wk: "♔",
     bp: "♟", bn: "♞", bb: "♝", br: "♜", bq: "♛", bk: "♚",
