@@ -391,25 +391,34 @@ Internal structure only. The shared public interface does not change.
 
 ```ts
 // rules.ts (not exported from index.ts)
+export type P2pRulesEvent =
+  | { type: "move"; san: string; detail?: P2pMoveDetail }
+  | { type: "action"; action: unknown };
+
 export interface P2pRules {
-  readonly kind: "chess" | "cards" | string;
-  /** Wire message type for actions: "move" (chess) or "action" (cards). */
+  readonly kind: string;
+  /** Wire message type that carries this game's actions: "move" or "action". */
   readonly wireType: "move" | "action";
-  /** Validate an untrusted wire payload; null = reject. */
-  parse(payload: unknown): unknown | null;
+  /** Fixed player count (chess: 2). Unset: taken from the options. */
+  readonly fixedPlayers?: number;
+  /** Check an untrusted wire payload. null = reject. */
+  parse(payload: unknown): { action: unknown } | null;
+  /** Wire payload for an action a guest sends to the host. */
+  toWire(action: unknown): unknown;
   /** Host: validate and apply an action from `seat` (0 = host). */
   apply(action: unknown, seat: number):
-    | { ok: true; echo: unknown; event: unknown }   // echo = payload relayed to all
-    | { ok: false; reason: string };
-  /** Guest: apply an echoed payload from the host. */
-  applyEcho(echo: unknown): { kind: "applied" | "duplicate" | "gap"; event?: unknown };
+    | { ok: true; echo: unknown; event: P2pRulesEvent }   // echo is relayed to all
+    | { ok: false; reason: string; kind?: "illegal-move" | "illegal-action" };
+  /** Guest: apply a payload the host echoed. May throw P2pError. */
+  applyEcho(echo: unknown):
+    | { kind: "applied"; event: P2pRulesEvent }
+    | { kind: "ignored" }     // bad shape or already applied
+    | { kind: "gap" };        // skipped ahead: ask for a sync
   snapshot(): P2pChessSyncState;
-  load(snapshot: P2pChessSyncState): void;           // throws P2pError on bad data
-  /** Public getFen() / getMoves(). */
-  position(): string;
-  history(): string[];
-  /** sendMove(): turns the public argument into an action; undefined = unsupported. */
-  fromMoveInput?(move: unknown): unknown;
+  load(state: P2pChessSyncState): void;     // throws P2pError on bad data
+  position(): string;                       // public getFen()
+  history(): string[];                      // public getMoves()
+  fromMoveInput?(move: unknown): unknown;   // sendMove()
 }
 ```
 
@@ -417,7 +426,7 @@ The core owns: session ID, seats, queue, signalling, link and hold handling, rec
 
 - `rules-chess.ts`: `wireType: "move"`. Wraps `ChessSyncEngine`. `apply` does the seat/colour turn check and `applyMove`, and builds the `{ san, from, to, promotion?, ply }` echo. `applyEcho` implements the `ply` rules of section 6.
 - `rules-cards.ts`: `wireType: "action"`. `parse` accepts any defined action as today. `apply` returns the action as the echo. `snapshot()` is `{ fen: "", moves: [] }`. `position()` is `""` and `history()` is `[]`. Old guests skip an empty `fen` on load, so they are not affected.
-- `session.ts` picks the plug-in from `game`. The core never branches on `game`.
+- `session.ts` picks the plug-in from `game`. The core never branches on `game`. When the plug-in does not own the `"action"` wire type (chess), the core relays `sendAction` actions as a plain pass-through, as it always has.
 
 ### 14.2 Test-only plug-in
 

@@ -7,6 +7,7 @@ export type P2pSignalKind =
   | "invite"
   | "join-request"
   | "join-ok"
+  | "join-queued"
   | "join-reject"
   | "offer"
   | "answer"

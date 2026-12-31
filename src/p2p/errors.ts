@@ -13,7 +13,9 @@ export type P2pErrorKind =
   | "oversized-message"
   | "protocol"
   | "closed"
-  | "host-left";
+  | "host-left"
+  | "host-unavailable"
+  | "version-mismatch";
 
 export class P2pError extends Error {
   readonly kind: P2pErrorKind;

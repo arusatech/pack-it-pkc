@@ -10,6 +10,7 @@ export type P2pStatus =
   | "waiting"
   | "connecting"
   | "connected"
+  | "reconnecting"
   | "paused"
   | "closed"
   | "error";
@@ -34,17 +35,81 @@ export interface P2pInvite {
   fingerprint: string;
   /** Unix ms; host rejects after this. */
   expiresAt: number;
+  /**
+   * Protocol version. This release sends `2`. A missing value means an old
+   * version. Hosts refuse old chess guests and new guests refuse old chess
+   * hosts with `version-mismatch`.
+   */
+  v?: number;
 }
+
+/** A chess move as squares (from / to, optional promotion piece). */
+export type P2pMoveSquares = {
+  from: string;
+  to: string;
+  promotion?: string;
+};
+
+/** Details of a validated move: the squares plus its place in the move list. */
+export type P2pMoveDetail = P2pMoveSquares & {
+  /** 1-based position in the move list. */
+  ply: number;
+};
 
 export interface P2pChessSyncState {
   fen: string;
   moves: string[];
+  /** The same moves as `moves`, in order, as squares. */
+  squares?: P2pMoveSquares[];
+}
+
+/**
+ * Host state that survives an app restart (see `exportHostState` and
+ * `CreateP2pHostOptions.resume`).
+ *
+ * SECURITY: this holds the invite ticket and rejoin tokens. Store it like a
+ * credential. For cards, `resume` restores seats only, not game actions. Old
+ * card guests have no rejoin token and are not saved.
+ */
+export interface P2pHostState {
+  v: 1;
+  sessionId: string;
+  peerId: string;
+  packId: string;
+  game: P2pGameKind;
+  /** Effective value (chess is always 2). */
+  maxPlayers: number;
+  gameStarted: boolean;
+  invite: P2pInvite | null;
+  /** SAN moves, in order. */
+  moves: string[];
+  seats: {
+    seat: number;
+    peerId: string;
+    displayName: string;
+    rejoinToken: string;
+  }[];
 }
 
 export interface P2pSessionEvents {
   onStatus?(status: P2pStatus): void;
-  /** SAN move already validated by the host (or local apply after host OK). */
-  onPeerMove?(move: string, fromPeerId: string): void;
+  /**
+   * SAN move already validated by the host. Not fired for a player's own
+   * move. `detail` has the squares and the ply.
+   */
+  onPeerMove?(move: string, fromPeerId: string, detail?: P2pMoveDetail): void;
+  /**
+   * The host refused your move (illegal or out of turn). Restore the host's
+   * position from `state`.
+   */
+  onMoveRejected?(reason: string, state: P2pChessSyncState): void;
+  /** Guest only: fired once seated, with the token to keep for rejoining. */
+  onRejoinToken?(token: string): void;
+  /**
+   * True while the app must keep listening for signals (a seat is open or
+   * being reconnected). Fired once at the start, then only on change.
+   */
+  onSignallingNeeded?(needed: boolean): void;
   /** Group / game-agnostic action after host validation. */
   onPeerAction?(action: unknown, fromPeerId: string): void;
   onPlayerJoined?(peerId: string, displayName: string): void;
@@ -68,6 +133,16 @@ export interface CreateP2pHostOptions {
   iceServers?: RTCIceServer[];
   /** Invite TTL ms. Default 120_000. */
   inviteTtlMs?: number;
+  /**
+   * Called for each new connection; falls back to `iceServers` when it
+   * throws or returns nothing.
+   */
+  getIceServers?: () => Promise<RTCIceServer[]>;
+  iceTransportPolicy?: "all" | "relay";
+  /** Session ID issued by the server. Without it a random ID is used. */
+  sessionId?: string;
+  /** Rebuild a host after the app restarts (see `exportHostState`). */
+  resume?: P2pHostState;
   /** Optional fingerprint string shown to guests. */
   fingerprint?: string;
   /**
@@ -86,6 +161,14 @@ export interface JoinP2pSessionOptions {
   signalling: P2pSignalling;
   onEvent?: P2pSessionEvents;
   iceServers?: RTCIceServer[];
+  /**
+   * Called for each new connection; falls back to `iceServers` when it
+   * throws or returns nothing.
+   */
+  getIceServers?: () => Promise<RTCIceServer[]>;
+  iceTransportPolicy?: "all" | "relay";
+  /** Token from `onRejoinToken`, for a guest whose app reloaded. */
+  rejoinToken?: string;
   transportKind?: "webrtc" | "memory";
   memoryHubId?: string;
   peerId?: string;

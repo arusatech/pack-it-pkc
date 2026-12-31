@@ -51,6 +51,24 @@ describe("p2p messages", () => {
     ).toThrow(/64 KB/);
   });
 
+  it("reset(peer) lets seq 1 through again for that peer only", () => {
+    const t = new SeqTracker();
+    t.accept("a", 5);
+    t.accept("b", 5);
+    t.reset("a");
+    expect(t.peek("a")).toBe(0);
+    expect(t.accept("a", 1)).toBe(true);
+    expect(t.accept("b", 1)).toBe(false);
+  });
+  it("clear() resets every peer", () => {
+    const t = new SeqTracker();
+    t.accept("a", 5);
+    t.accept("b", 9);
+    t.clear();
+    expect(t.peek("a")).toBe(0);
+    expect(t.accept("a", 1)).toBe(true);
+    expect(t.accept("b", 1)).toBe(true);
+  });
   it("drops duplicate / out-of-order seq", () => {
     const t = new SeqTracker();
     expect(t.accept("a", 1)).toBe(true);

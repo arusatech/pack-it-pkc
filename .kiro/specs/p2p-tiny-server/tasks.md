@@ -55,6 +55,15 @@ Requirements: R22.1 to R22.4, R3.2 (engine part), R3.5 (engine part).
 Failing-first tests: `chess-sync.test.ts`: `applyMove` by squares, castling, en passant, promotion, bad promotion letter, `ply` numbering, `squares` kept in order and rebuilt by `loadState`. `rules.test.ts`: RV-F1 (counter plug-in through join and action; reconnect and resume added later), RV-F2 (static check on `session-core.ts`), RV-F4 (cards plug-in keeps today's behaviour; existing group test unchanged).
 Section 12 rows: RV-F1 (part), RV-F2, RV-F4, L3 (engine part).
 
+## Task 4b. Input fixes after task 4
+
+Done after review of task 4, before task 5. Each fix has a failing-first test.
+
+1. The player's own `displayName` is trimmed and cut to 64 in the session constructor (host and guest), so `parsePlayers()` can accept it.
+2. `createP2pHost()` throws `P2pError("protocol")` if `packId`, `peerId` or `sessionId` is empty or too long (256, 256, 128).
+3. `parseHostState()` returns `null` for duplicate seat numbers, peer IDs or rejoin tokens.
+4. `ChessSyncEngine.loadState()` throws `P2pError` for a bad FEN and keeps the current position.
+
 ## Task 5. Transport
 
 Files: `transport.ts`, `test/p2p/transport.test.ts` (new, fake `RTCPeerConnection`). Session call sites adapt to the new option objects only.
@@ -154,7 +163,7 @@ Files: `CHANGELOG.md`, `index.ts` (check only).
 - List every exported type or function added or changed, checked against `src/p2p/index.ts` and the built `dist/p2p.d.ts`.
 
 Requirements: R10.2, R10.3, R10.4.
-Tests: none new. A last check that `dist/p2p.d.ts` does not expose `P2pRules`, `SeatTable` or `P2P_DEFAULTS` (R22.4).
+Tests: none new. A last check that `P2pRules`, `SeatTable`, `P2P_DEFAULTS` and the internal factories (`createHostWithRules`, `joinWithRules`) are not in the export list of `dist/p2p.d.ts` or `src/p2p/index.ts` (R22.4). Check the `export { … }` list, not a text search of the file: unexported declarations appear in `dist/p2p.d.ts` because `asTestSession` is public.
 
 ## Coverage: every test in design section 12 belongs to a task
 
