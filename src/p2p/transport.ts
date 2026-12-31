@@ -3,20 +3,52 @@
  * or an in-memory pipe for Node/Vitest loopback (no WebRTC in Node).
  *
  * No TURN. If ICE fails, surface direct-connect-failed.
+ *
+ * Every connection attempt has an id (`attemptId`). It travels in `offer`,
+ * `answer` and `ice`, and a receiver ignores messages from older attempts,
+ * because the app's mailbox can replay signals. The host's `offer` also carries
+ * the guest's `requestId`, so a guest only accepts an offer made for its own
+ * request. Old card peers send neither id: `legacyIds` accepts that.
  */
 
+import { P2P_DEFAULTS } from "./defaults.js";
 import { P2pError } from "./errors.js";
+import {
+  parseIceBody,
+  parseJoinRequestBody,
+  parseSdpBody,
+  type P2pSdpBody,
+} from "./messages.js";
 import type { P2pSignalMessage, P2pSignalling } from "./signalling.js";
 import type { RTCIceServer } from "./types.js";
 
-export type P2pTransportState = "idle" | "connecting" | "connected" | "closed" | "failed";
+export type P2pTransportState =
+  | "idle"
+  | "connecting"
+  | "connected"
+  /** Link in trouble; WebRTC may recover. Becomes "closed" after the grace period. */
+  | "disconnected"
+  | "closed"
+  | "failed";
+
+export type ConnectAsHostOptions = {
+  /** Id of this attempt. Default: the current time in ms. */
+  attemptId?: number;
+  /** The guest's request id, echoed in the offer. */
+  requestId?: string;
+};
+
+export type ArmGuestOptions = {
+  /** Only an offer made for this request id is accepted. */
+  requestId?: string;
+};
 
 export interface P2pTransport {
   readonly peerId: string;
   readonly state: P2pTransportState;
-  connectAsHost(remotePeerId: string): Promise<void>;
+  connectAsHost(remotePeerId: string, opts?: ConnectAsHostOptions): Promise<void>;
   /** Listen for the host offer before join-ok, so a one-shot SDP is not missed. */
-  armGuest(remotePeerId: string): void;
+  armGuest(remotePeerId: string, opts?: ArmGuestOptions): void;
   connectAsGuest(remotePeerId: string): Promise<void>;
   send(raw: string): void;
   onMessage(handler: (raw: string) => void): void;
@@ -33,7 +65,143 @@ export type CreateTransportOptions = {
   iceServers?: RTCIceServer[];
   kind?: "webrtc" | "memory";
   memoryHubId?: string;
+  /** Called for each new peer connection; falls back to `iceServers`. */
+  getIceServers?: () => Promise<RTCIceServer[]>;
+  iceTransportPolicy?: "all" | "relay";
+  /** Accept offers, answers and candidates without attempt or request ids. */
+  legacyIds?: boolean;
+  /** How long "disconnected" may last before the link is closed. */
+  disconnectGraceMs?: number;
+  /** Minimum gap between offer resends. */
+  offerResendMs?: number;
+  /** Overall connect limit. */
+  connectTimeoutMs?: number;
 };
+
+// --- Shared base ------------------------------------------------------------------
+
+abstract class BaseTransport implements P2pTransport {
+  readonly peerId: string;
+  state: P2pTransportState = "idle";
+  protected sessionId: string;
+  protected signalling: P2pSignalling;
+  protected legacyIds: boolean;
+  protected graceMs: number;
+  protected resendMs: number;
+  protected connectTimeoutMs: number;
+  protected messageHandlers = new Set<(raw: string) => void>();
+  protected stateHandlers = new Set<(s: P2pTransportState) => void>();
+  protected closedFlag = false;
+  protected unsub: (() => void) | null = null;
+  protected remoteId: string | null = null;
+  protected requestId: string | undefined;
+
+  constructor(opts: CreateTransportOptions) {
+    this.peerId = opts.localPeerId;
+    this.sessionId = opts.sessionId;
+    this.signalling = opts.signalling;
+    this.legacyIds = opts.legacyIds === true;
+    this.graceMs = opts.disconnectGraceMs ?? P2P_DEFAULTS.disconnectGraceMs;
+    this.resendMs = opts.offerResendMs ?? P2P_DEFAULTS.offerResendMs;
+    this.connectTimeoutMs = opts.connectTimeoutMs ?? P2P_DEFAULTS.connectTimeoutMs;
+  }
+
+  abstract connectAsHost(remotePeerId: string, opts?: ConnectAsHostOptions): Promise<void>;
+  abstract armGuest(remotePeerId: string, opts?: ArmGuestOptions): void;
+  abstract send(raw: string): void;
+  abstract killForTests(): void;
+  abstract close(): void;
+
+  onMessage(handler: (raw: string) => void): void {
+    this.messageHandlers.add(handler);
+  }
+
+  onState(handler: (state: P2pTransportState) => void): void {
+    this.stateHandlers.add(handler);
+  }
+
+  async connectAsGuest(remotePeerId: string): Promise<void> {
+    this.armGuest(remotePeerId);
+    await this.guestConnectLoop();
+    this.finishConnect();
+  }
+
+  /** Memory transport sends probes here; WebRTC just waits. */
+  protected async guestConnectLoop(): Promise<void> {
+    await this.waitTerminal(this.connectTimeoutMs);
+  }
+
+  protected setState(s: P2pTransportState): void {
+    if (this.closedFlag && s !== "closed") return;
+    if (this.state === s) return;
+    this.state = s;
+    for (const h of [...this.stateHandlers]) h(s);
+  }
+
+  protected isTerminal(): boolean {
+    return (
+      this.state === "connected" || this.state === "failed" || this.state === "closed"
+    );
+  }
+
+  /** Resolves when the state is connected, failed or closed, or after `ms`. */
+  protected waitTerminal(ms: number): Promise<void> {
+    return new Promise((resolve) => {
+      if (this.isTerminal()) return resolve();
+      const handler = () => {
+        if (this.isTerminal()) {
+          cleanup();
+          resolve();
+        }
+      };
+      const timer = setTimeout(() => {
+        cleanup();
+        resolve();
+      }, Math.max(0, ms));
+      const cleanup = () => {
+        clearTimeout(timer);
+        this.stateHandlers.delete(handler);
+      };
+      this.stateHandlers.add(handler);
+    });
+  }
+
+  /**
+   * Send the offer at once, then at most once per resend gap, until connected,
+   * failed, closed, or the overall limit.
+   */
+  protected async hostConnectLoop(sendOffer: () => Promise<void>): Promise<void> {
+    const started = Date.now();
+    while (!this.isTerminal() && Date.now() - started < this.connectTimeoutMs) {
+      await sendOffer();
+      const left = this.connectTimeoutMs - (Date.now() - started);
+      await this.waitTerminal(Math.min(this.resendMs, left));
+    }
+  }
+
+  protected finishConnect(): void {
+    if (this.state === "connected") return;
+    if (this.state !== "closed") this.setState("failed");
+    throw new P2pError("direct-connect-failed", "could not connect directly");
+  }
+
+  /** Signalling may be an HTTP request that fails: retry on the next tick. */
+  protected async trySend(message: P2pSignalMessage): Promise<void> {
+    try {
+      await this.signalling.sendSignal(message);
+    } catch {
+      /* the next resend will try again */
+    }
+  }
+
+  /** The ids on a received offer, checked against what this guest expects. */
+  protected offerIdsOk(b: P2pSdpBody): boolean {
+    if (this.legacyIds) {
+      return b.requestId === undefined || b.requestId === this.requestId;
+    }
+    return b.attemptId !== undefined && b.requestId === this.requestId;
+  }
+}
 
 // --- Memory transport (Vitest) ------------------------------------------------
 
@@ -46,9 +214,15 @@ type MemoryPipe = {
 
 const memoryHubs = new Map<string, Map<string, MemoryPipe>>();
 
-function memoryKey(hubId: string, sessionId: string, peerA: string, peerB: string): string {
+function memoryKey(
+  hubId: string,
+  sessionId: string,
+  peerA: string,
+  peerB: string,
+  attemptId: number,
+): string {
   const [x, y] = [peerA, peerB].sort();
-  return `${hubId}|${sessionId}|${x}|${y}`;
+  return `${hubId}|${sessionId}|${x}|${y}|${attemptId}`;
 }
 
 function getOrCreatePipe(
@@ -56,13 +230,14 @@ function getOrCreatePipe(
   sessionId: string,
   a: string,
   b: string,
+  attemptId: number,
 ): MemoryPipe {
   let hub = memoryHubs.get(hubId);
   if (!hub) {
     hub = new Map();
     memoryHubs.set(hubId, hub);
   }
-  const key = memoryKey(hubId, sessionId, a, b);
+  const key = memoryKey(hubId, sessionId, a, b, attemptId);
   let pipe = hub.get(key);
   if (!pipe) {
     pipe = { a, b, handlers: new Map(), closed: false };
@@ -76,34 +251,29 @@ export function resetMemoryTransports(): void {
   memoryHubs.clear();
 }
 
-class MemoryTransport implements P2pTransport {
-  readonly peerId: string;
-  state: P2pTransportState = "idle";
-  private sessionId: string;
-  private signalling: P2pSignalling;
+class MemoryTransport extends BaseTransport {
   private hubId: string;
-  private remoteId: string | null = null;
   private pipe: MemoryPipe | null = null;
-  private messageHandlers = new Set<(raw: string) => void>();
-  private stateHandlers = new Set<(s: P2pTransportState) => void>();
-  private unsub: (() => void) | null = null;
+  private role: "host" | "guest" | null = null;
+  private attemptId: number | null = null;
+  private lastOfferAt = 0;
+  private offerBody: Record<string, unknown> | null = null;
+  private lastAnswerBody: Record<string, unknown> | null = null;
 
   constructor(opts: CreateTransportOptions) {
-    this.peerId = opts.localPeerId;
-    this.sessionId = opts.sessionId;
-    this.signalling = opts.signalling;
+    super(opts);
     this.hubId = opts.memoryHubId ?? "default";
-  }
-
-  private setState(s: P2pTransportState): void {
-    if (this.state === s) return;
-    this.state = s;
-    for (const h of this.stateHandlers) h(s);
   }
 
   private attachPipe(remotePeerId: string): void {
     this.remoteId = remotePeerId;
-    this.pipe = getOrCreatePipe(this.hubId, this.sessionId, this.peerId, remotePeerId);
+    this.pipe = getOrCreatePipe(
+      this.hubId,
+      this.sessionId,
+      this.peerId,
+      remotePeerId,
+      this.attemptId ?? 0,
+    );
     this.pipe.closed = false;
     let set = this.pipe.handlers.get(this.peerId);
     if (!set) {
@@ -117,74 +287,110 @@ class MemoryTransport implements P2pTransport {
     this.setState("connected");
   }
 
-  async connectAsHost(remotePeerId: string): Promise<void> {
+  private async sendOffer(remotePeerId: string): Promise<void> {
+    this.lastOfferAt = Date.now();
+    await this.trySend({
+      kind: "offer",
+      sessionId: this.sessionId,
+      fromPeerId: this.peerId,
+      toPeerId: remotePeerId,
+      body: this.offerBody,
+    });
+  }
+
+  async connectAsHost(remotePeerId: string, opts: ConnectAsHostOptions = {}): Promise<void> {
     this.setState("connecting");
+    this.role = "host";
+    this.remoteId = remotePeerId;
+    this.attemptId = opts.attemptId ?? Date.now();
+    this.requestId = opts.requestId;
+    this.offerBody = {
+      attemptId: this.attemptId,
+      ...(this.requestId ? { requestId: this.requestId } : {}),
+      type: "offer",
+      sdp: "memory-offer",
+    };
     this.unsub = this.signalling.onSignal((msg) => {
+      if (this.closedFlag) return;
       if (msg.sessionId !== this.sessionId) return;
       if (msg.fromPeerId !== remotePeerId) return;
       if (msg.kind === "answer") {
+        const b = parseSdpBody(msg.body);
+        if (!b) return;
+        if (b.attemptId === undefined ? !this.legacyIds : b.attemptId !== this.attemptId) {
+          return;
+        }
+        if (this.state === "connected") return;
         this.attachPipe(remotePeerId);
-      }
-      // Guest asks to re-offer after racing past the first SDP.
-      if (msg.kind === "join-request") {
-        void this.signalling.sendSignal({
-          kind: "offer",
-          sessionId: this.sessionId,
-          fromPeerId: this.peerId,
-          toPeerId: remotePeerId,
-          body: { sdp: "memory-offer" },
-        });
+      } else if (msg.kind === "join-request") {
+        // Guest asks to re-offer after racing past the first SDP.
+        const b = parseJoinRequestBody(msg.body);
+        if (b?.ready !== true) return;
+        if (Date.now() - this.lastOfferAt < this.resendMs) return;
+        void this.sendOffer(remotePeerId);
       }
     });
-    for (let i = 0; i < 40 && this.state !== "connected"; i++) {
-      await this.signalling.sendSignal({
-        kind: "offer",
-        sessionId: this.sessionId,
-        fromPeerId: this.peerId,
-        toPeerId: remotePeerId,
-        body: { sdp: "memory-offer" },
-      });
-      await sleep(25);
-    }
-    if (this.state !== "connected") {
-      this.setState("failed");
-      throw new P2pError("direct-connect-failed", "could not connect directly");
-    }
+    await this.hostConnectLoop(() => this.sendOffer(remotePeerId));
+    this.finishConnect();
   }
 
-  armGuest(remotePeerId: string): void {
+  armGuest(remotePeerId: string, opts: ArmGuestOptions = {}): void {
     if (this.unsub) return;
     this.setState("connecting");
+    this.role = "guest";
+    this.remoteId = remotePeerId;
+    this.requestId = opts.requestId;
     this.unsub = this.signalling.onSignal((msg) => {
+      if (this.closedFlag) return;
       if (msg.sessionId !== this.sessionId) return;
-      if (msg.kind === "offer" && msg.fromPeerId === remotePeerId) {
-        void this.signalling.sendSignal({
-          kind: "answer",
-          sessionId: this.sessionId,
-          fromPeerId: this.peerId,
-          toPeerId: remotePeerId,
-          body: { sdp: "memory-answer" },
-        });
-        this.attachPipe(remotePeerId);
+      if (msg.fromPeerId !== remotePeerId) return;
+      if (msg.kind !== "offer") return;
+      const b = parseSdpBody(msg.body);
+      if (!b || !this.offerIdsOk(b)) return;
+      const att = b.attemptId ?? 0;
+      if (this.attemptId !== null && att < this.attemptId) return;
+      if (this.attemptId === att && this.lastAnswerBody) {
+        // The host repeats its offer because it has not seen our answer yet.
+        // Unlike WebRTC, this link counts as connected as soon as it answers,
+        // so repeats of the same attempt are answered even then.
+        void this.trySend(this.answerMessage(remotePeerId, this.lastAnswerBody));
+        return;
       }
+      if (this.state === "connected" || this.state === "disconnected") return;
+      this.attemptId = att;
+      this.lastAnswerBody = {
+        ...(b.attemptId !== undefined ? { attemptId: att } : {}),
+        type: "answer",
+        sdp: "memory-answer",
+      };
+      void this.trySend(this.answerMessage(remotePeerId, this.lastAnswerBody));
+      this.attachPipe(remotePeerId);
     });
   }
 
-  async connectAsGuest(remotePeerId: string): Promise<void> {
-    this.armGuest(remotePeerId);
-    for (let i = 0; i < 40 && this.state !== "connected"; i++) {
-      await this.signalling.sendSignal({
+  private answerMessage(remotePeerId: string, body: Record<string, unknown>): P2pSignalMessage {
+    return {
+      kind: "answer",
+      sessionId: this.sessionId,
+      fromPeerId: this.peerId,
+      toPeerId: remotePeerId,
+      body,
+    };
+  }
+
+  protected override async guestConnectLoop(): Promise<void> {
+    const remote = this.remoteId!;
+    const started = Date.now();
+    while (!this.isTerminal() && Date.now() - started < this.connectTimeoutMs) {
+      await this.trySend({
         kind: "join-request",
         sessionId: this.sessionId,
         fromPeerId: this.peerId,
-        toPeerId: remotePeerId,
+        toPeerId: remote,
         body: { ready: true },
       });
-      await sleep(25);
-    }
-    if (this.state !== "connected") {
-      this.setState("failed");
-      throw new P2pError("direct-connect-failed", "could not connect directly");
+      const left = this.connectTimeoutMs - (Date.now() - started);
+      await this.waitTerminal(Math.min(this.resendMs, left));
     }
   }
 
@@ -199,20 +405,13 @@ class MemoryTransport implements P2pTransport {
     }
   }
 
-  onMessage(handler: (raw: string) => void): void {
-    this.messageHandlers.add(handler);
-  }
-
-  onState(handler: (state: P2pTransportState) => void): void {
-    this.stateHandlers.add(handler);
-  }
-
   killForTests(): void {
     if (this.pipe) this.pipe.closed = true;
     this.setState("closed");
   }
 
   close(): void {
+    this.closedFlag = true;
     if (this.pipe) this.pipe.closed = true;
     this.unsub?.();
     this.unsub = null;
@@ -220,25 +419,12 @@ class MemoryTransport implements P2pTransport {
   }
 }
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-function waitUntil(pred: () => boolean, ms: number): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const start = Date.now();
-    const tick = () => {
-      if (pred()) return resolve();
-      if (Date.now() - start > ms) {
-        return reject(new P2pError("timeout", "Transport connect timeout"));
-      }
-      setTimeout(tick, 5);
-    };
-    tick();
-  });
-}
-
 // --- WebRTC transport ---------------------------------------------------------
+
+type RTCConfigLike = {
+  iceServers?: RTCIceServer[];
+  iceTransportPolicy?: "all" | "relay";
+};
 
 type RTCPeerConnectionLike = {
   createDataChannel(label: string, init?: { ordered?: boolean }): RTCDataChannelLike;
@@ -265,62 +451,50 @@ type RTCDataChannelLike = {
 };
 
 function getRTCPeerConnectionCtor():
-  | (new (config?: { iceServers?: RTCIceServer[] }) => RTCPeerConnectionLike)
+  | (new (config?: RTCConfigLike) => RTCPeerConnectionLike)
   | null {
   const g = globalThis as {
-    RTCPeerConnection?: new (config?: {
-      iceServers?: RTCIceServer[];
-    }) => RTCPeerConnectionLike;
+    RTCPeerConnection?: new (config?: RTCConfigLike) => RTCPeerConnectionLike;
   };
   return g.RTCPeerConnection ?? null;
 }
 
-class WebRtcTransport implements P2pTransport {
-  readonly peerId: string;
-  state: P2pTransportState = "idle";
-  private sessionId: string;
-  private signalling: P2pSignalling;
+/** Candidates for an attempt whose offer has not arrived yet (guest). */
+const MAX_FUTURE_ICE = 64;
+
+class WebRtcTransport extends BaseTransport {
   private iceServers: RTCIceServer[];
+  private getIceServers?: () => Promise<RTCIceServer[]>;
+  private iceTransportPolicy?: "all" | "relay";
   private pc: RTCPeerConnectionLike | null = null;
   private channel: RTCDataChannelLike | null = null;
-  private messageHandlers = new Set<(raw: string) => void>();
-  private stateHandlers = new Set<(s: P2pTransportState) => void>();
-  private unsub: (() => void) | null = null;
+  private role: "host" | "guest" | null = null;
+  /** Current attempt. Host: fixed at connectAsHost. Guest: set by each accepted offer. */
+  private attemptId: number | null = null;
+  /** Guest: the offer carried an attemptId, so answer and ice carry it too. */
+  private useAttemptId = true;
   private remoteReady = false;
   private pendingIce: unknown[] = [];
-  private signalChain: Promise<void> = Promise.resolve();
-  private armedRemoteId: string | null = null;
+  private futureIce: { attemptId: number; candidate: unknown }[] = [];
+  /** Bumped for every new peer connection; events from older ones are ignored. */
+  private pcGen = 0;
+  /** A remote description was set on the current peer connection. */
+  private pcUsed = false;
+  private answerApplied = false;
+  private lastAnswer: { type?: string; sdp: string } | null = null;
+  private disconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private signalChain: Promise<unknown> = Promise.resolve();
 
   constructor(opts: CreateTransportOptions) {
-    this.peerId = opts.localPeerId;
-    this.sessionId = opts.sessionId;
-    this.signalling = opts.signalling;
+    super(opts);
     this.iceServers = opts.iceServers ?? [];
+    this.getIceServers = opts.getIceServers;
+    this.iceTransportPolicy = opts.iceTransportPolicy;
   }
 
-  private setState(s: P2pTransportState): void {
-    if (this.state === s) return;
-    this.state = s;
-    for (const h of this.stateHandlers) h(s);
-  }
+  // -- peer connection ---------------------------------------------------------
 
-  private wireChannel(ch: RTCDataChannelLike): void {
-    this.channel = ch;
-    ch.onmessage = (ev) => {
-      if (typeof ev.data === "string") {
-        for (const h of this.messageHandlers) h(ev.data);
-      }
-    };
-    ch.onopen = () => this.setState("connected");
-    ch.onclose = () => {
-      if (this.state !== "closed") this.setState("closed");
-    };
-    ch.onerror = () => {
-      if (this.state !== "connected") this.setState("failed");
-    };
-  }
-
-  private createPc(remotePeerId: string): RTCPeerConnectionLike {
+  private async makePc(): Promise<RTCPeerConnectionLike> {
     const Ctor = getRTCPeerConnectionCtor();
     if (!Ctor) {
       throw new P2pError(
@@ -328,39 +502,151 @@ class WebRtcTransport implements P2pTransport {
         "RTCPeerConnection unavailable in this runtime",
       );
     }
-    const pc = new Ctor({ iceServers: this.iceServers });
+    let servers = this.iceServers;
+    if (this.getIceServers) {
+      try {
+        const fresh = await this.getIceServers();
+        if (Array.isArray(fresh) && fresh.length > 0) servers = fresh;
+      } catch {
+        /* fall back to the static list */
+      }
+    }
+    if (this.closedFlag) {
+      throw new P2pError("closed", "Transport closed");
+    }
+    const gen = ++this.pcGen;
+    const config: RTCConfigLike = { iceServers: servers };
+    if (this.iceTransportPolicy) config.iceTransportPolicy = this.iceTransportPolicy;
+    const pc = new Ctor(config);
     this.pc = pc;
+    this.pcUsed = false;
+    this.remoteReady = false;
+    this.answerApplied = false;
     pc.onicecandidate = (ev) => {
-      if (!ev.candidate) return;
-      void this.signalling.sendSignal({
+      if (gen !== this.pcGen || this.closedFlag || !ev.candidate) return;
+      if (!this.remoteId) return;
+      void this.trySend({
         kind: "ice",
         sessionId: this.sessionId,
         fromPeerId: this.peerId,
-        toPeerId: remotePeerId,
-        body: { candidate: ev.candidate },
+        toPeerId: this.remoteId,
+        body: {
+          ...(this.attemptId !== null && this.useAttemptId
+            ? { attemptId: this.attemptId }
+            : {}),
+          candidate: ev.candidate,
+        },
       });
     };
-    pc.onconnectionstatechange = () => {
-      const st = pc.connectionState;
-      if (st === "failed" || st === "disconnected") {
-        if (this.state === "connecting") this.setState("failed");
-        else if (this.state === "connected") this.setState("closed");
-      }
-    };
+    pc.onconnectionstatechange = () => this.onPcState(pc, gen);
+    if (this.role === "guest") {
+      pc.ondatachannel = (ev) => this.wireChannel(ev.channel, gen);
+    }
     return pc;
   }
 
-  private enqueueSignal(work: () => Promise<void>): void {
-    this.signalChain = this.signalChain.then(work).catch(() => undefined);
+  /** Close the current peer connection and make its events harmless. */
+  private discardPc(): void {
+    this.pcGen++;
+    this.clearDisconnectTimer();
+    const ch = this.channel;
+    const pc = this.pc;
+    this.channel = null;
+    this.pc = null;
+    this.pcUsed = false;
+    this.remoteReady = false;
+    try {
+      ch?.close();
+    } catch {
+      /* ignore */
+    }
+    try {
+      pc?.close();
+    } catch {
+      /* ignore */
+    }
   }
 
-  private async flushIce(): Promise<void> {
-    if (!this.pc) return;
+  private wireChannel(ch: RTCDataChannelLike, gen: number): void {
+    this.channel = ch;
+    ch.onmessage = (ev) => {
+      if (gen !== this.pcGen) return;
+      if (typeof ev.data === "string") {
+        for (const h of this.messageHandlers) h(ev.data);
+      }
+    };
+    ch.onopen = () => {
+      if (gen !== this.pcGen) return;
+      this.clearDisconnectTimer();
+      this.setState("connected");
+    };
+    ch.onclose = () => {
+      if (gen !== this.pcGen) return;
+      this.clearDisconnectTimer();
+      if (this.state !== "closed") this.setState("closed");
+    };
+    ch.onerror = () => {
+      if (gen !== this.pcGen) return;
+      if (this.state === "connecting") this.setState("failed");
+    };
+  }
+
+  private clearDisconnectTimer(): void {
+    if (this.disconnectTimer) {
+      clearTimeout(this.disconnectTimer);
+      this.disconnectTimer = null;
+    }
+  }
+
+  private onPcState(pc: RTCPeerConnectionLike, gen: number): void {
+    if (gen !== this.pcGen || this.closedFlag) return;
+    const st = pc.connectionState;
+    if (st === "connected") {
+      // WebRTC recovered from "disconnected" before the grace period ended.
+      if (this.state === "disconnected" && this.channel?.readyState === "open") {
+        this.clearDisconnectTimer();
+        this.setState("connected");
+      }
+    } else if (st === "disconnected") {
+      if (this.state === "connected") {
+        this.setState("disconnected");
+        this.clearDisconnectTimer();
+        this.disconnectTimer = setTimeout(() => {
+          this.disconnectTimer = null;
+          if (gen === this.pcGen && this.state === "disconnected") {
+            this.setState("closed");
+          }
+        }, this.graceMs);
+      }
+    } else if (st === "failed") {
+      this.clearDisconnectTimer();
+      if (
+        this.state === "connecting" ||
+        this.state === "connected" ||
+        this.state === "disconnected"
+      ) {
+        this.setState("failed");
+      }
+    }
+  }
+
+  // -- signals -------------------------------------------------------------------
+
+  private enqueueSignal<T>(work: () => Promise<T>): Promise<T> {
+    const run = this.signalChain.then(work);
+    this.signalChain = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
+  private async flushIce(pc: RTCPeerConnectionLike): Promise<void> {
     this.remoteReady = true;
     const queued = this.pendingIce.splice(0);
     for (const candidate of queued) {
       try {
-        await this.pc.addIceCandidate(candidate);
+        await pc.addIceCandidate(candidate);
       } catch {
         /* late or duplicate candidates are ignored */
       }
@@ -370,100 +656,193 @@ class WebRtcTransport implements P2pTransport {
   private listenSignals(remotePeerId: string): void {
     if (this.unsub) return;
     this.unsub = this.signalling.onSignal((msg) => {
+      if (this.closedFlag) return;
       if (msg.sessionId !== this.sessionId) return;
       if (msg.fromPeerId !== remotePeerId) return;
-      if (!this.pc) return;
-      if (msg.kind === "answer") {
-        const body = msg.body as { sdp?: string; type?: string };
-        this.enqueueSignal(async () => {
-          await this.pc!.setRemoteDescription({
-            type: body.type ?? "answer",
-            sdp: body.sdp,
-          });
-          await this.flushIce();
-        });
-      } else if (msg.kind === "offer") {
-        const body = msg.body as { sdp?: string; type?: string };
-        this.enqueueSignal(async () => {
-          await this.pc!.setRemoteDescription({
-            type: body.type ?? "offer",
-            sdp: body.sdp,
-          });
-          await this.flushIce();
-          const answer = await this.pc!.createAnswer();
-          await this.pc!.setLocalDescription(answer);
-          await this.signalling.sendSignal({
-            kind: "answer",
-            sessionId: this.sessionId,
-            fromPeerId: this.peerId,
-            toPeerId: remotePeerId,
-            body: { type: answer.type, sdp: answer.sdp },
-          });
-        });
-      } else if (msg.kind === "ice") {
-        const body = msg.body as { candidate?: unknown };
-        if (!body.candidate) return;
-        if (!this.remoteReady) {
-          this.pendingIce.push(body.candidate);
-          return;
-        }
-        this.enqueueSignal(async () => {
-          try {
-            await this.pc!.addIceCandidate(body.candidate);
-          } catch {
-            /* late or duplicate candidates are ignored */
-          }
-        });
-      }
+      if (msg.kind === "answer") this.onAnswer(msg.body);
+      else if (msg.kind === "offer") this.onOffer(remotePeerId, msg.body);
+      else if (msg.kind === "ice") this.onIce(msg.body);
     });
   }
 
-  async connectAsHost(remotePeerId: string): Promise<void> {
+  /** Host: the guest's answer. */
+  private onAnswer(body: unknown): void {
+    if (this.role !== "host") return;
+    const b = parseSdpBody(body);
+    if (!b) return;
+    if (b.attemptId === undefined ? !this.legacyIds : b.attemptId !== this.attemptId) {
+      return;
+    }
+    if (this.answerApplied) return;
+    this.answerApplied = true;
+    const gen = this.pcGen;
+    this.enqueueSignal(async () => {
+      const pc = this.pc;
+      if (!pc || gen !== this.pcGen) return;
+      await pc.setRemoteDescription({ type: b.type ?? "answer", sdp: b.sdp });
+      await this.flushIce(pc);
+    }).catch(() => undefined);
+  }
+
+  /** Guest: the host's offer. */
+  private onOffer(remotePeerId: string, body: unknown): void {
+    if (this.role !== "guest") return;
+    const b = parseSdpBody(body);
+    if (!b || !this.offerIdsOk(b)) return;
+    // A connected link ignores offers: a replayed or stray offer must not
+    // tear down a working connection.
+    if (this.state === "connected" || this.state === "disconnected") return;
+    const att = b.attemptId ?? 0;
+    if (this.attemptId !== null && att < this.attemptId) return;
+    if (this.attemptId === att) {
+      // The host's resend loop. Answer again in case our answer was lost.
+      if (this.lastAnswer) {
+        void this.trySend(this.answerMessage(remotePeerId, att, this.lastAnswer));
+      }
+      return;
+    }
+    // A new attempt: forget everything queued for older ones.
+    this.attemptId = att;
+    this.useAttemptId = b.attemptId !== undefined;
+    this.remoteReady = false;
+    this.lastAnswer = null;
+    this.pendingIce = this.futureIce
+      .filter((f) => f.attemptId === att)
+      .map((f) => f.candidate);
+    this.futureIce = this.futureIce.filter((f) => f.attemptId > att);
+    if (this.state === "failed") this.setState("connecting");
+    this.enqueueSignal(async () => {
+      if (this.attemptId !== att || this.closedFlag) return;
+      let pc = this.pc;
+      if (!pc || this.pcUsed) {
+        const queued = this.pendingIce;
+        this.discardPc();
+        pc = await this.makePc();
+        this.pendingIce = queued;
+        if (this.attemptId !== att || this.closedFlag) return;
+      }
+      this.pcUsed = true;
+      await pc.setRemoteDescription({ type: b.type ?? "offer", sdp: b.sdp });
+      if (this.attemptId !== att) return;
+      await this.flushIce(pc);
+      const answer = await pc.createAnswer();
+      await pc.setLocalDescription(answer);
+      if (this.attemptId !== att || this.closedFlag) return;
+      this.lastAnswer = { type: answer.type, sdp: answer.sdp ?? "" };
+      await this.trySend(this.answerMessage(remotePeerId, att, this.lastAnswer));
+    }).catch(() => undefined);
+  }
+
+  private answerMessage(
+    remotePeerId: string,
+    attemptId: number,
+    answer: { type?: string; sdp: string },
+  ): P2pSignalMessage {
+    return {
+      kind: "answer",
+      sessionId: this.sessionId,
+      fromPeerId: this.peerId,
+      toPeerId: remotePeerId,
+      body: {
+        ...(this.useAttemptId ? { attemptId } : {}),
+        type: answer.type,
+        sdp: answer.sdp,
+      },
+    };
+  }
+
+  private onIce(body: unknown): void {
+    const b = parseIceBody(body);
+    if (!b) return;
+    let att = b.attemptId;
+    if (att === undefined) {
+      if (!this.legacyIds) return;
+      att = this.attemptId ?? undefined;
+    }
+    if (att !== undefined) {
+      if (this.attemptId === null || att > this.attemptId) {
+        // Guest only: the candidate got here before its offer.
+        if (this.role === "guest") {
+          this.futureIce.push({ attemptId: att, candidate: b.candidate });
+          if (this.futureIce.length > MAX_FUTURE_ICE) this.futureIce.shift();
+        }
+        return;
+      }
+      if (att < this.attemptId) return;
+    } else if (this.role === "guest" && this.attemptId === null) {
+      // Legacy guest, candidate before the offer.
+      this.pendingIce.push(b.candidate);
+      return;
+    }
+    if (!this.remoteReady) {
+      this.pendingIce.push(b.candidate);
+      return;
+    }
+    const gen = this.pcGen;
+    this.enqueueSignal(async () => {
+      const pc = this.pc;
+      if (!pc || gen !== this.pcGen) return;
+      try {
+        await pc.addIceCandidate(b.candidate);
+      } catch {
+        /* late or duplicate candidates are ignored */
+      }
+    }).catch(() => undefined);
+  }
+
+  // -- connecting ---------------------------------------------------------------
+
+  async connectAsHost(remotePeerId: string, opts: ConnectAsHostOptions = {}): Promise<void> {
     this.setState("connecting");
-    const pc = this.createPc(remotePeerId);
+    this.role = "host";
+    this.remoteId = remotePeerId;
+    this.attemptId = opts.attemptId ?? Date.now();
+    this.requestId = opts.requestId;
     this.listenSignals(remotePeerId);
-    const ch = pc.createDataChannel("pkc-p2p", { ordered: true });
-    this.wireChannel(ch);
-    const offer = await pc.createOffer();
-    await pc.setLocalDescription(offer);
-    const offerBody = { type: offer.type, sdp: offer.sdp };
-    const started = Date.now();
-    while (this.state !== "connected" && this.state !== "failed" && Date.now() - started < 30_000) {
-      await this.signalling.sendSignal({
+    const attemptId = this.attemptId;
+    let offerBody: Record<string, unknown>;
+    try {
+      offerBody = await this.enqueueSignal(async () => {
+        const pc = await this.makePc();
+        const ch = pc.createDataChannel("pkc-p2p", { ordered: true });
+        this.wireChannel(ch, this.pcGen);
+        const offer = await pc.createOffer();
+        await pc.setLocalDescription(offer);
+        return {
+          attemptId,
+          ...(this.requestId ? { requestId: this.requestId } : {}),
+          type: offer.type,
+          sdp: offer.sdp,
+        };
+      });
+    } catch (err) {
+      if (this.state !== "closed") this.setState("failed");
+      throw err instanceof P2pError
+        ? err
+        : new P2pError("direct-connect-failed", "could not connect directly");
+    }
+    await this.hostConnectLoop(() =>
+      this.trySend({
         kind: "offer",
         sessionId: this.sessionId,
         fromPeerId: this.peerId,
         toPeerId: remotePeerId,
         body: offerBody,
-      });
-      try {
-        await waitUntil(() => this.state === "connected" || this.state === "failed", 400);
-      } catch {
-        /* retry the same offer; the guest may have missed the first SDP */
-      }
-    }
-    if (this.state !== "connected") {
-      this.setState("failed");
-      throw new P2pError("direct-connect-failed", "could not connect directly");
-    }
+      }),
+    );
+    this.finishConnect();
   }
 
-  armGuest(remotePeerId: string): void {
-    if (this.pc && this.armedRemoteId === remotePeerId) return;
+  armGuest(remotePeerId: string, opts: ArmGuestOptions = {}): void {
+    if (this.role === "guest" && this.remoteId === remotePeerId) return;
     this.setState("connecting");
-    const pc = this.createPc(remotePeerId);
-    pc.ondatachannel = (ev) => this.wireChannel(ev.channel);
+    this.role = "guest";
+    this.remoteId = remotePeerId;
+    this.requestId = opts.requestId;
     this.listenSignals(remotePeerId);
-    this.armedRemoteId = remotePeerId;
-  }
-
-  async connectAsGuest(remotePeerId: string): Promise<void> {
-    this.armGuest(remotePeerId);
-    await waitUntil(() => this.state === "connected" || this.state === "failed", 30_000);
-    if (this.state !== "connected") {
-      this.setState("failed");
-      throw new P2pError("direct-connect-failed", "could not connect directly");
-    }
+    this.enqueueSignal(() => this.makePc()).catch(() => {
+      if (this.state !== "closed") this.setState("failed");
+    });
   }
 
   send(raw: string): void {
@@ -473,14 +852,6 @@ class WebRtcTransport implements P2pTransport {
     this.channel.send(raw);
   }
 
-  onMessage(handler: (raw: string) => void): void {
-    this.messageHandlers.add(handler);
-  }
-
-  onState(handler: (state: P2pTransportState) => void): void {
-    this.stateHandlers.add(handler);
-  }
-
   killForTests(): void {
     this.channel?.close();
     this.pc?.close();
@@ -488,15 +859,28 @@ class WebRtcTransport implements P2pTransport {
   }
 
   close(): void {
+    this.closedFlag = true;
     this.unsub?.();
     this.unsub = null;
-    this.channel?.close();
-    this.pc?.close();
+    this.clearDisconnectTimer();
+    this.pcGen++;
+    const ch = this.channel;
+    const pc = this.pc;
     this.channel = null;
     this.pc = null;
     this.remoteReady = false;
     this.pendingIce = [];
-    this.armedRemoteId = null;
+    this.futureIce = [];
+    try {
+      ch?.close();
+    } catch {
+      /* ignore */
+    }
+    try {
+      pc?.close();
+    } catch {
+      /* ignore */
+    }
     this.setState("closed");
   }
 }

@@ -26,6 +26,8 @@ export {
 export {
   createTransport,
   resetMemoryTransports,
+  type ArmGuestOptions,
+  type ConnectAsHostOptions,
   type CreateTransportOptions,
   type P2pTransport,
   type P2pTransportState,

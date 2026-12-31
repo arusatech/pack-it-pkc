@@ -195,6 +195,8 @@ Tickets and tokens never appear in error messages or logs. The library has no lo
   - An `offer` with a **higher** `attemptId` replaces the peer connection (new `RTCPeerConnection`, ICE queue cleared) and becomes current. The same `attemptId` is a repeat from the host's resend loop: resend the stored answer, do not call `setRemoteDescription` again. A **lower** id is ignored.
   - `ice` with a lower id is dropped, the current id is applied or queued, a higher id is held in a bounded buffer (64) until that offer arrives.
 - Legacy peers (section 11) are the only ones exempt from the ID checks (R7.5).
+- Test transport exception: the memory guest counts as `connected` as soon as it answers (there is no ICE step), so it re-answers a repeat of the **same** attempt even when connected. Any other offer is ignored while connected. WebRTC has no exception: a connected guest ignores every offer.
+- `connectAsHost(remote, opts?)` and `armGuest(remote, opts?)` take their options object as optional, so existing callers of the exported `createTransport` keep working. `attemptId` defaults to `Date.now()`.
 
 ### 8.2 ICE queue
 

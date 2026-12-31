@@ -85,6 +85,9 @@ export class P2pSessionImpl implements P2pSession {
   private signalling: P2pSignalling;
   private events: P2pSessionEvents;
   private iceServers;
+  private getIceServers?: () => Promise<RTCIceServer[]>;
+  private iceTransportPolicy?: "all" | "relay";
+  private lastAttemptId = 0;
   private transportKind: "webrtc" | "memory";
   private memoryHubId: string;
   private rules: P2pRules;
@@ -121,6 +124,8 @@ export class P2pSessionImpl implements P2pSession {
     this.displayName = sanitizeDisplayName(opts.displayName);
     this.peerId = opts.peerId ?? randomId(role === "host" ? "host" : "guest");
     this.iceServers = opts.iceServers;
+    this.getIceServers = opts.getIceServers;
+    this.iceTransportPolicy = opts.iceTransportPolicy;
     this.transportKind = opts.transportKind ?? "memory";
     this.memoryHubId = opts.memoryHubId ?? "default";
 
@@ -333,6 +338,12 @@ export class P2pSessionImpl implements P2pSession {
     this.links.get(id)?.transport.killForTests();
   }
 
+  /** Increasing across restarts: never below the current time. */
+  private nextAttemptId(): number {
+    this.lastAttemptId = Math.max(this.lastAttemptId + 1, Date.now());
+    return this.lastAttemptId;
+  }
+
   private setStatus(s: P2pStatus): void {
     this.status = s;
     this.events.onStatus?.(s);
@@ -414,6 +425,11 @@ export class P2pSessionImpl implements P2pSession {
       sessionId: this.sessionId,
       signalling: this.signalling,
       iceServers: this.iceServers,
+      getIceServers: this.getIceServers,
+      iceTransportPolicy: this.iceTransportPolicy,
+      disconnectGraceMs: this.limits.disconnectGraceMs,
+      offerResendMs: this.limits.offerResendMs,
+      connectTimeoutMs: this.limits.connectTimeoutMs,
       kind: this.transportKind,
       memoryHubId: this.memoryHubId,
     });
@@ -546,6 +562,11 @@ export class P2pSessionImpl implements P2pSession {
       sessionId: this.sessionId,
       signalling: this.signalling,
       iceServers: this.iceServers,
+      getIceServers: this.getIceServers,
+      iceTransportPolicy: this.iceTransportPolicy,
+      disconnectGraceMs: this.limits.disconnectGraceMs,
+      offerResendMs: this.limits.offerResendMs,
+      connectTimeoutMs: this.limits.connectTimeoutMs,
       kind: this.transportKind,
       memoryHubId: this.memoryHubId,
     });
@@ -553,7 +574,7 @@ export class P2pSessionImpl implements P2pSession {
     const seat = this.playersInternal.length; // host is seat 0
     try {
       this.setStatus("connecting");
-      await transport.connectAsHost(guestId);
+      await transport.connectAsHost(guestId, { attemptId: this.nextAttemptId() });
     } catch (err) {
       this.events.onError?.(
         err instanceof Error
