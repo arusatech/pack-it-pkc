@@ -1,5 +1,26 @@
 # Changelog
-
+## Unreleased
+### Added
+- **P2P: the host as a small server (`@annadata/pack-it-pkc/p2p`).** Seats, a join queue, reconnecting and host restart, on both chess duels and card groups.
+  - **Seats and queue:** a group host keeps one seat per guest. A guest who asks while a seat is being filled is queued (up to 5), told with a new `join-queued` signal, and promoted in order. A request that finds no room gets `session-full`.
+  - **Reconnecting:** a guest that drops keeps its seat for 120 s. It comes back with the rejoin token the host gave it in the welcome, on a new connection, and gets the full state. The new status `reconnecting` covers the wait, on the host (every guest is away) and on the guest. Guests retry every 3 s and give up after 120 s with `host-unavailable`.
+  - **Host restart:** `exportHostState()` returns the data to save, and `createP2pHost({ resume })` rebuilds the host from it. Every saved guest holds its seat until it returns. Chess moves are replayed. For cards, only seats, the invite and `gameStarted` are restored, not game actions.
+  - **Link check:** `checkConnection()` pings at once. If nothing arrives within 5 s, a guest starts reconnecting and the host holds that guest's seat.
+  - **Game rules plug-in:** the session core has no chess in it. Chess and cards are now two rule sets behind one internal interface (not exported).
+- New options. Host and guest: `getIceServers` (called for each new connection, falls back to `iceServers`) and `iceTransportPolicy` (`"all"` or `"relay"`). Host: `sessionId` (use the ID a server issued) and `resume`. Guest: `rejoinToken` (for an app that reloaded).
+- New events: `onRejoinToken(token)`, `onSignallingNeeded(needed)` (the app must keep listening for signals while a seat is open or being reconnected) and `onMoveRejected(reason, state)`. `onPeerMove` now has a third argument, `detail` (`{ from, to, promotion?, ply }`).
+- `sendMove` accepts squares (`{ from, to, promotion? }`) as well as SAN.
+- New status `reconnecting`; new error kinds `host-unavailable` and `version-mismatch`; new signal kind `join-queued`; new message type `move-reject`.
+- `P2pTransportState` has a new value, `"disconnected"`: the connection dropped and may still recover. It becomes `closed` after 30 s.
+- Invites now carry `v` (the protocol version, `2`).
+### Changed
+- **Chess needs version 2 on both sides.** A host refuses a chess guest without `v: 2`, and a guest refuses an invite without it, with `version-mismatch`. Old card peers still work: they get no rejoin token and no hold, and a drop frees the seat at once, as before.
+- A guest's own chess moves are no longer reported to it as a peer's move.
+- A join request is answered with the guest's `requestId`, and signals for a finished attempt are ignored.
+- Transport: `connectAsHost(remote, { attemptId, requestId })` and `armGuest(remote, { requestId })` take an options object. Candidates that arrive before the offer are queued. A host re-sends an offer a guest has not answered.
+- Display names are cleaned (control characters removed, length capped).
+### Security
+- Rejoin tokens are 128 random bits, compared in constant time, and never logged. `exportHostState()` holds the invite ticket and the tokens: store it like a credential.
 ## 1.5.0
 
 ### Added
