@@ -56,6 +56,27 @@ function checkHostIds(opts: CreateP2pHostOptions): void {
   check("sessionId", opts.sessionId, 128, false);
 }
 
+/** The error for a join-reject reason. The message is fixed text, never the host's.
+ */
+function rejectError(reason: unknown): P2pError {
+  switch (reason) {
+    case "session-full":
+      return new P2pError("session-full", "The match is full");
+    case "game-started":
+      return new P2pError("game-started", "The game has already started");
+    case "invite-expired":
+      return new P2pError("invite-expired", "Invite expired");
+    case "version-mismatch":
+      return new P2pError("version-mismatch", "The host runs another version of this game");
+    case "host-unavailable":
+      return new P2pError("host-unavailable", "The host is not available");
+    case "direct-connect-failed":
+      return new P2pError("direct-connect-failed", "could not connect directly");
+    default:
+      return new P2pError("invite-rejected", "Join rejected");
+  }
+}
+
 function hashTicketSeed(s: string): string {
   // Lightweight fingerprint — not a security boundary; host app can replace.
   let h = 2166136261;
@@ -139,6 +160,18 @@ export class P2pSessionImpl implements P2pSession {
   private linkedRequestIds = new Set<string>();
   /** Guest: id of the current join request. */
   private requestId = "";
+  /** Guest: join() ended badly; everything that follows is ignored. */
+  private failed = false;
+  private waitTimer: ReturnType<typeof setTimeout> | null = null;
+  private welcomeTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Guest: time of the first join-request. */
+  private waitT0 = 0;
+  private queuedSeen = false;
+  private joinOkSeen = false;
+  /** Guest: the host confirmed the seat with a welcome. */
+  private welcomed = false;
+  private helloSentOn: P2pTransport | null = null;
+  private lastHint: boolean | null = null;
   /** Guest: host peer id */
   private hostPeerId: string | null = null;
   private guestTransport: P2pTransport | null = null;
@@ -389,6 +422,7 @@ export class P2pSessionImpl implements P2pSession {
   private setStatus(s: P2pStatus): void {
     this.status = s;
     this.events.onStatus?.(s);
+    this.refreshHint();
   }
 
   /** Host: the one place that decides the status, from the seat table. */
@@ -402,6 +436,7 @@ export class P2pSessionImpl implements P2pSession {
   }
 
   private teardown(): void {
+    this.clearGuestTimers();
     if (this.pingTimer) {
       clearInterval(this.pingTimer);
       this.pingTimer = null;
@@ -420,6 +455,7 @@ export class P2pSessionImpl implements P2pSession {
   }
 
   private startPingLoop(): void {
+    if (this.pingTimer) return;
     this.pingTimer = setInterval(() => {
       if (this.closed) return;
       for (const [id, link] of this.links) {
@@ -496,9 +532,23 @@ export class P2pSessionImpl implements P2pSession {
       memoryHubId: this.memoryHubId,
     });
     this.guestTransport = transport;
-    transport.onMessage((raw) => this.onGuestChannelMessage(raw));
+    transport.onMessage((raw) => {
+      if (transport === this.guestTransport) this.onGuestChannelMessage(raw);
+    });
     transport.onState((st) => {
+      if (this.failed || this.closed || transport !== this.guestTransport) return;
+      if (st === "connected") {
+        // The channel is open: say hello first. The host takes the seat only
+        // after it has seen this.
+        this.sendHello(transport);
+        return;
+      }
       if (st === "closed" || st === "failed") {
+        if (!this.welcomed) {
+          this.fail(new P2pError("direct-connect-failed", "could not connect directly"));
+          return;
+        }
+        // A seated guest lost its link. Reconnecting is added in a later task.
         this.setStatus(st === "failed" ? "error" : "paused");
         if (st === "failed") {
           this.events.onError?.(
@@ -512,28 +562,101 @@ export class P2pSessionImpl implements P2pSession {
     transport.armGuest(this.hostPeerId, { requestId: this.requestId });
   }
 
-  private async guestStart(invite: P2pInvite): Promise<void> {
-    if (Date.now() > invite.expiresAt) {
-      const err = new P2pError("invite-expired", "Invite expired");
-      this.events.onError?.(err);
-      this.setStatus("error");
-      return;
+  private sendHello(transport: P2pTransport): void {
+    if (this.helloSentOn === transport) return;
+    this.helloSentOn = transport;
+    try {
+      this.sendRaw(transport, {
+        type: "hello",
+        sessionId: this.sessionId,
+        seq: this.seqOut.issue(),
+        gameId: this.gameId,
+        fromPeerId: this.peerId,
+        payload: { displayName: this.displayName },
+      });
+    } catch {
+      /* the welcome limit ends the join if the host never hears us */
     }
-    await this.signalling.sendSignal({
-      kind: "join-request",
-      sessionId: invite.sessionId,
-      fromPeerId: this.peerId,
-      toPeerId: invite.hostPeerId,
-      body: {
-        ticket: invite.ticket,
-        displayName: this.displayName,
-        fingerprint: invite.fingerprint,
-        v: P2P_PROTOCOL_VERSION,
-        requestId: this.requestId,
-      },
-    });
   }
 
+  /**
+   * Guest: the one way a join ends badly. Order matters: the status is set
+   * first, so the specific reason is the last thing the app sees, and the
+   * unused connection is closed before it is told.
+   */
+  private fail(err: P2pError): void {
+    if (this.failed || this.closed) return;
+    this.failed = true;
+    this.setStatus("error");
+    this.clearGuestTimers();
+    const transport = this.guestTransport;
+    this.guestTransport = null;
+    try {
+      transport?.close();
+    } catch {
+      /* ignore */
+    }
+    this.events.onError?.(err);
+  }
+
+  private clearGuestTimers(): void {
+    if (this.waitTimer) clearTimeout(this.waitTimer);
+    if (this.welcomeTimer) clearTimeout(this.welcomeTimer);
+    this.waitTimer = null;
+    this.welcomeTimer = null;
+  }
+
+  private armWaitTimer(ms: number): void {
+    if (this.waitTimer) clearTimeout(this.waitTimer);
+    this.waitTimer = setTimeout(() => {
+      this.waitTimer = null;
+      this.fail(new P2pError("host-unavailable", "The host did not answer"));
+    }, ms);
+  }
+
+  /** Guest: should the app keep listening for signals? */
+  private refreshHint(): void {
+    if (this.role !== "guest") return;
+    const needed =
+      !this.failed &&
+      !this.closed &&
+      (this.status === "connecting" || this.status === "reconnecting");
+    if (needed !== this.lastHint) {
+      this.lastHint = needed;
+      this.events.onSignallingNeeded?.(needed);
+    }
+  }
+
+  private async guestStart(invite: P2pInvite): Promise<void> {
+    if (Date.now() > invite.expiresAt) {
+      this.fail(new P2pError("invite-expired", "Invite expired"));
+      return;
+    }
+    // Old chess hosts relay moves without checking them.
+    if (this.rules.requiresV2 && (invite.v === undefined || invite.v < P2P_PROTOCOL_VERSION)) {
+      this.fail(new P2pError("version-mismatch", "The host runs an older version of this game"));
+      return;
+    }
+    this.waitT0 = Date.now();
+    this.armWaitTimer(this.limits.guestWaitMs);
+    try {
+      await this.signalling.sendSignal({
+        kind: "join-request",
+        sessionId: invite.sessionId,
+        fromPeerId: this.peerId,
+        toPeerId: invite.hostPeerId,
+        body: {
+          ticket: invite.ticket,
+          displayName: this.displayName,
+          fingerprint: invite.fingerprint,
+          v: P2P_PROTOCOL_VERSION,
+          requestId: this.requestId,
+        },
+      });
+    } catch {
+      /* the wait timer ends the join if the host never answers */
+    }
+  }
   private onHostSignal(msg: P2pSignalMessage): void {
     if (this.closed) return;
     if (msg.sessionId !== this.sessionId) return;
@@ -547,26 +670,40 @@ export class P2pSessionImpl implements P2pSession {
   }
 
   private onGuestSignal(msg: P2pSignalMessage): void {
+    if (this.failed || this.closed || this.welcomed) return;
     if (msg.sessionId !== this.sessionId) return;
-    if (msg.kind === "join-ok") {
-      void this.handleJoinOk(msg);
-    } else if (msg.kind === "join-reject") {
-      const body = msg.body as { reason?: string };
-      const err = new P2pError(
-        body.reason === "session-full"
-          ? "session-full"
-          : body.reason === "game-started"
-            ? "game-started"
-            : body.reason === "invite-expired"
-              ? "invite-expired"
-              : "invite-rejected",
-        body.reason ?? "Join rejected",
-      );
-      this.events.onError?.(err);
-      this.setStatus("error");
+    if (msg.fromPeerId !== this.hostPeerId) return;
+    if (msg.kind !== "join-ok" && msg.kind !== "join-queued" && msg.kind !== "join-reject") {
+      return;
+    }
+    // Only a reply to this guest's own, current request counts: the app's
+    // mailbox may replay older replies.
+    const body = msg.body as { requestId?: unknown; reason?: unknown } | null;
+    if (typeof body !== "object" || body === null) return;
+    if (body.requestId !== this.requestId) return;
+
+    if (msg.kind === "join-queued") {
+      // Once, and only while we are still waiting for an answer.
+      if (this.joinOkSeen || this.queuedSeen || !this.waitTimer) return;
+      this.queuedSeen = true;
+      const deadline = this.waitT0 + this.limits.guestQueuedWaitMs;
+      this.armWaitTimer(Math.max(0, deadline - Date.now()));
+    } else if (msg.kind === "join-ok") {
+      if (this.joinOkSeen) return;
+      this.joinOkSeen = true;
+      if (this.waitTimer) clearTimeout(this.waitTimer);
+      this.waitTimer = null;
+      this.welcomeTimer = setTimeout(() => {
+        this.welcomeTimer = null;
+        this.fail(new P2pError("direct-connect-failed", "could not connect directly"));
+      }, this.limits.joinWelcomeMs);
+      void this.handleJoinOk();
+    } else {
+      if (this.waitTimer) clearTimeout(this.waitTimer);
+      this.waitTimer = null;
+      this.fail(rejectError(body.reason));
     }
   }
-
   /**
    * Host: decide what to do with a join request. Everything up to the seat
    * decision runs synchronously, so two requests in the same tick cannot both
@@ -867,36 +1004,22 @@ export class P2pSessionImpl implements P2pSession {
       this.startReservation(next.seat, next.guest);
     }
   }
-  private async handleJoinOk(msg: P2pSignalMessage): Promise<void> {
-    const hostId = this.hostPeerId!;
-    if (msg.fromPeerId !== hostId) return;
+  private async handleJoinOk(): Promise<void> {
+    const hostId = this.hostPeerId;
+    if (!hostId) return;
     this.armGuestTransport();
     const transport = this.guestTransport;
     if (!transport) return;
     try {
       await transport.connectAsGuest(hostId);
     } catch (err) {
-      this.events.onError?.(
-        err instanceof Error
+      this.fail(
+        err instanceof P2pError
           ? err
           : new P2pError("direct-connect-failed", "could not connect directly"),
       );
-      this.setStatus("error");
-      return;
     }
-    this.sendRaw(transport, {
-      type: "hello",
-      sessionId: this.sessionId,
-      seq: this.seqOut.issue(),
-      gameId: this.gameId,
-      fromPeerId: this.peerId,
-      payload: { displayName: this.displayName },
-    });
-    this.requestSync();
-    this.setStatus("connected");
-    this.startPingLoop();
   }
-
   private onLinkState(peerId: string, st: P2pTransportState): void {
     if (st === "closed" || st === "failed") {
       this.dropPeer(peerId, st);
@@ -1016,6 +1139,14 @@ export class P2pSessionImpl implements P2pSession {
       if (payload.state) {
         this.rules.load(payload.state);
         this.events.onSync?.(payload.state);
+      }
+      if (!this.welcomed) {
+        // The host confirmed the seat.
+        this.welcomed = true;
+        if (this.welcomeTimer) clearTimeout(this.welcomeTimer);
+        this.welcomeTimer = null;
+        this.setStatus("connected");
+        this.startPingLoop();
       }
       return;
     }
