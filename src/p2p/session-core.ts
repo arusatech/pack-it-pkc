@@ -468,12 +468,14 @@ export class P2pSessionImpl implements P2pSession {
             gameId: this.gameId,
             fromPeerId: this.peerId,
           });
-          link.missedPings += 1;
-          if (link.missedPings > this.limits.missLimit) {
-            this.dropPeer(id, "timeout");
-          }
         } catch {
-          link.missedPings += 1;
+          /* the ping did not go out: it still counts as a miss, below */
+        }
+        // A ping with no answer and a ping that could not be sent both count,
+        // so a link whose sends always fail is dropped like a silent one.
+        link.missedPings += 1;
+        if (link.missedPings > this.limits.missLimit) {
+          this.dropPeer(id, "timeout");
         }
       }
       if (this.role === "guest" && this.guestTransport?.state === "connected") {
@@ -915,12 +917,37 @@ export class P2pSessionImpl implements P2pSession {
   }
 
   private completeReservation(res: Reservation, hello: { displayName: string }): void {
-    clearTimeout(res.timer);
-    this.reservations.delete(res.seat);
     const guest = res.guest;
     const guestId = guest.guestId;
     const displayName = guest.displayName || hello.displayName || guestId;
     const token = guest.legacy ? null : randomHex(16);
+
+    // Tell the guest first. Nothing is committed until the welcome is out, so
+    // if the channel cannot carry it there is nothing to undo but the
+    // reservation: the seat, the queue and the request id stay as they were.
+    try {
+      this.sendRaw(res.transport, {
+        type: "welcome",
+        sessionId: this.sessionId,
+        seq: this.seqOut.issue(),
+        gameId: this.gameId,
+        fromPeerId: this.peerId,
+        payload: {
+          players: [...this.playersInternal, { peerId: guestId, displayName }],
+          seat: res.seat,
+          state: this.rules.snapshot(),
+          ...(token ? { rejoinToken: token } : {}),
+          v: P2P_PROTOCOL_VERSION,
+          gameStarted: this.gameStarted,
+        },
+      });
+    } catch {
+      this.failReservation(res);
+      return;
+    }
+
+    clearTimeout(res.timer);
+    this.reservations.delete(res.seat);
     const { drained } = this.seatTable.take(res.seat, {
       token,
       displayName,
@@ -945,22 +972,6 @@ export class P2pSessionImpl implements P2pSession {
         this.linkedRequestIds.delete(this.linkedRequestIds.values().next().value as string);
       }
     }
-
-    this.sendRaw(res.transport, {
-      type: "welcome",
-      sessionId: this.sessionId,
-      seq: this.seqOut.issue(),
-      gameId: this.gameId,
-      fromPeerId: this.peerId,
-      payload: {
-        players: [...this.playersInternal],
-        seat: res.seat,
-        state: this.rules.snapshot(),
-        ...(token ? { rejoinToken: token } : {}),
-        v: P2P_PROTOCOL_VERSION,
-        gameStarted: this.gameStarted,
-      },
-    });
     for (const raw of res.buffered.splice(0)) {
       this.onHostChannelMessage(guestId, raw, res.transport);
     }
@@ -972,7 +983,6 @@ export class P2pSessionImpl implements P2pSession {
       void this.sendReply("join-reject", q.guestId, { reason: "session-full" }, q.requestId);
     }
   }
-
   /** The reserved guest failed or timed out: free the seat, try the next in the queue. */
   private failReservation(res: Reservation): void {
     if (this.reservations.get(res.seat) !== res) return;
