@@ -6,7 +6,8 @@ Player A's device hosts the match. Guests join with a session ID. TypeScript ove
 
 I read all of `src/p2p` and `test/p2p`, plus `CLAUDE.md`. Where the code differs from the prompt, it is listed here. I did not guess.
 
-1. **Uncommitted changes already exist in the P2P files.** Commit `f70949e` (`main`) has none of them. `git status` shows `M` on `src/p2p/session.ts`, `src/p2p/transport.ts` and `test/p2p/session.test.ts` (plus about 30 unrelated files). In `transport.ts` they add `armGuest`, a repeating offer loop in `connectAsHost`, the ICE queue (`pendingIce`, `remoteReady`) and `signalChain`/`enqueueSignal`. In `session.ts` they add `armGuestTransport`. In the test file they add a one-shot-offer test. A search of `f70949e:src/p2p/transport.ts` finds none of `signalChain`, `enqueueSignal`, `offerBody`, `armGuest`, `pendingIce` or `remoteReady`. I treat the local edits as the baseline and will not commit or revert the unrelated files. The branch `feature/p2p-tiny-server` carries them uncommitted.
+1. **The earlier local P2P edits are now committed.** They are in `fa60022` on `feature/p2p-tiny-server` (pushed to `origin`). `f70949e` (`main`) has none of them: a search of `f70949e:src/p2p/transport.ts` finds none of `signalChain`, `enqueueSignal`, `offerBody`, `armGuest`, `pendingIce` or `remoteReady`. In `fa60022`, `transport.ts` adds `armGuest`, a repeating offer loop in `connectAsHost`, the ICE queue (`pendingIce`, `remoteReady`) and `signalChain`/`enqueueSignal`. `session.ts` adds `armGuestTransport`. `test/p2p/session.test.ts` adds a one-shot-offer test. The same commit also holds about 30 unrelated files and an earlier copy of these spec files. I treat `fa60022` as the baseline and leave the unrelated files alone.
+1a. **Baseline on `fa60022`, as you reported:** 260 tests pass, `tsc --noEmit` has no errors, and the build succeeds. I have not confirmed this myself yet. Task 1 does it, and reports any difference before any code change.
 2. **The offer repeat loop resends about every 400 ms** (a 400 ms wait between sends, for up to 30 s). Each send is a server request in the app. It must be at most one resend every 3 s (R4.12).
 3. **Bug 6 is partly fixed in the working tree.** Candidates that arrive before the remote description are queued in `WebRtcTransport`. Remaining gaps: the queue is not cleared per attempt, and candidates carry no attempt ID. The failing-first test targets those gaps.
 4. **Existing tests contradict the new behaviour.** Two tests in `test/p2p/session.test.ts` encode the old rules:
@@ -54,7 +55,7 @@ The old test checked: both players present, 2 moves restored, same FEN on both s
 - **R1.4** IF the reserved guest fails or times out, THEN THE host SHALL free the seat, return the host status to what R1.9 gives, and offer the seat to the next queued guest.
 - **R1.5** WHEN a guest connects and the seat becomes `taken`, THE host SHALL reject the queued guests with `session-full` only if no seat is `open` or `reserved`. Otherwise the queued guests SHALL stay queued.
 - **R1.6** THE ticket SHALL stay valid until the seat is `taken` or the invite expires. AFTER the seat is taken, THE host SHALL answer `session-full`, not `invite-rejected`. After the invite expires, it answers `invite-expired`, as today.
-- **R1.7** THE host SHALL ignore a repeated `join-request` from a guest that is already reserved or queued, and a `join-request` from a guest that already holds a `taken` seat (see R11.5).
+- **R1.7** THE host SHALL ignore a repeated `join-request` from a guest that is already reserved or queued. WHEN a guest that already holds a `taken` seat sends a `join-request` with a `requestId` (for example, a reloaded guest that lost its token), THE host SHALL answer `join-reject` with `session-full` and echo the `requestId`. This is safe, because a guest ignores replies to any `requestId` that is not its current one. A `join-request` with no `requestId` from a seated guest SHALL be ignored.
 - **R1.8** Group games (up to 6 players) SHALL apply R1.1 to R1.7 to each guest seat.
 - **R1.9** THE host status SHALL be computed by one function from the seat table and link states, and set only through it:
   1. `closed` once the session is closed.
@@ -72,6 +73,7 @@ The old test checked: both players present, 2 moves restored, same FEN on both s
 - **R2.3** WHEN a guest receives `join-queued` from the invite's `hostPeerId` (and with its current `requestId`), THE guest SHALL extend its wait to 60 s in total, counted from its first `join-request`. THE guest SHALL ignore `join-queued` from any other peer. A repeated `join-queued` SHALL NOT extend the wait further. IF no `join-ok` or `join-reject` arrives within that 60 s, THEN the guest SHALL fail with `host-unavailable`.
 - **R2.4** THE host SHALL send `join-queued` once to a guest when it enters the queue.
 - **R2.5** WHEN a guest fails for any reason (`session-full`, `invite-expired`, `invite-rejected`, `game-started`, `version-mismatch`, `host-unavailable`, `direct-connect-failed`, or a timeout), THE guest SHALL close its armed transport and stop its timers. Today a refused guest leaves an unused `RTCPeerConnection` open. Closing SHALL NOT fire extra events: the order is status `error`, then close, then `onError` last (R2.1).
+- **R2.6** IF a first-join guest has not received `welcome` 30 s (`joinWelcomeMs`) after `join-ok`, THEN it SHALL fail with `direct-connect-failed`.
 
 ### R3. Checked moves (L3)
 
@@ -86,23 +88,25 @@ The old test checked: both players present, 2 moves restored, same FEN on both s
 - **R4.1** WHEN a guest is seated, THE host SHALL put a random rejoin token (at least 128 bits, from `crypto.getRandomValues`) in the `welcome` message. THE guest SHALL surface it through `onRejoinToken`.
 - **R4.2** WHEN a transport reports `disconnected`, THE session SHALL set status `reconnecting` at once (host: per R1.9), so the app can restart signal polling. IF the transport recovers, THEN the status SHALL return to `connected`. The 30 s grace still decides when the link is closed and the 120 s hold starts. A `failed` transport SHALL count as a drop at once.
 - **R4.3** AFTER a drop (`closed` or `failed`), THE host SHALL hold the seat for that guest for 120 s and refuse every other guest with `session-full`.
-- **R4.4** WHILE reconnecting, THE guest SHALL retry about every 3 s with a `reconnect` signal that carries its token and one `requestId`. ALL retries in one reconnect SHALL use the same `requestId`.
-- **R4.5** A valid token SHALL work whether or not the seat is on hold, because a reloaded guest often returns before the host notices the drop. THE host SHALL start a new connection attempt and replace the old link only when the new link opens. Then it sends the full move list. THE host SHALL NEVER answer a valid token with `join-reject`.
+- **R4.4** WHILE reconnecting, THE guest SHALL retry about every 3 s with a `reconnect` signal that carries its token and a `requestId`. All retries in one reconnect SHALL use the same `requestId`, with one exception: R4.17 (welcome did not arrive), which is the only case where an episode uses a second `requestId`.
+- **R4.5** A valid token SHALL work whether or not the seat is on hold, because a reloaded guest often returns before the host notices the drop. THE host SHALL start a new connection attempt and replace the old link only when the new link is confirmed by the guest's `hello` (R18). Then it sends the full move list. THE host SHALL NEVER answer a valid token with `join-reject`.
 - **R4.6** IF the token is wrong, THEN THE host SHALL answer `join-reject` (echoing the `requestId`) and SHALL NOT disturb the seat or its link.
-- **R4.7** WHEN a new link opens for a seat, THE host SHALL reset the `SeqTracker` entry for that guest (old and new peer ID). WHEN a new host link opens on a guest, THE guest SHALL clear the **whole** `SeqTracker`, not only the host's entry. Reason: the host numbers relayed messages with its own counter but keeps the original `fromPeerId`.
+- **R4.7** WHEN a new link is confirmed for a seat, THE host SHALL reset the `SeqTracker` entry for that guest (old and new peer ID). The confirming `hello` is handled outside the old link's sequence tracking, so a reloaded guest whose numbering restarts at 1 is accepted. WHEN a new host link opens on a guest, THE guest SHALL clear the **whole** `SeqTracker`, not only the host's entry. Reason: the host numbers relayed messages with its own counter but keeps the original `fromPeerId`.
 - **R4.8** EVERY connection attempt SHALL have an ID, carried in `offer`, `answer` and `ice`. THE receiver SHALL ignore messages from older attempts, because the app's mailbox can replay signals up to 10 minutes old.
 - **R4.9** THE transport SHALL queue ICE candidates until the remote description is set, and clear that queue per attempt.
 - **R4.10** AFTER 120 s without a rejoin, THE host SHALL release the seat, fire `onPlayerLeft`, set the status through R1.9, and in a duel fire `onPeerLeft` once.
 - **R4.11** A deliberate `bye` SHALL end the match at once, with no waiting period.
 - **R4.12** THE host SHALL resend an unanswered `offer` at most once every 3 s. THE memory transport's `join-request {ready:true}` probe SHALL follow the same limit. The first send is immediate.
-- **R4.13** THE host SHALL rebind a seat's peer ID to the reconnecting guest's peer ID only after the new link opens, and SHALL update `players` at the same moment.
+- **R4.13** THE host SHALL rebind a seat's peer ID to the reconnecting guest's peer ID only after the new link is confirmed by `hello`, and SHALL update `players` at the same moment.
 - **R4.14** AFTER a `welcome` that follows a reconnect, THE guest SHALL fire `onSync` with the full state.
 - **R4.15** A reconnect SHALL NOT start a second ping timer on either side.
 - **R4.16** THE guest SHALL give up reconnecting after 120 s with status `error` and then `host-unavailable`.
+- **R4.17** IF `welcome` does not arrive within `welcomeWaitMs` (5 s) of the guest's channel opening, or that channel closes first, THEN THE guest SHALL close that transport, make a new `requestId`, arm a new transport and keep retrying. THE original 120 s limit keeps running and SHALL NOT restart. Reason: the host may already have swapped the link, and it then ignores that `requestId`; and a guest transport that is `connected` ignores new offers.
+- **R4.18** WHEN the 120 s hold expires, or a `bye` arrives, THE host SHALL cancel any pending reconnect attempt for that seat and close its transport. A `hello` that arrives later SHALL NOT call `swapLink()` on a released seat: the seat stays open and that transport is closed.
 
 ### R5. Host restart (L5)
 
-- **R5.1** `exportHostState()` SHALL return JSON-safe data on a host and `null` on a guest: `v`, `sessionId`, `peerId`, `invite`, `moves`, `seats` (each with seat number, peer ID, display name, rejoin token), plus `packId`, `game`, `maxPlayers` and `gameStarted`.
+- **R5.1** `exportHostState()` SHALL return JSON-safe data on a host and `null` on a guest: `v`, `sessionId`, `peerId`, `invite`, `moves`, `seats` (each with seat number, peer ID, display name, rejoin token), plus `packId`, `game`, `maxPlayers` and `gameStarted`. Old card guests have no rejoin token, so `seats` SHALL leave them out (R21).
 - **R5.2** `createP2pHost({ resume })` SHALL rebuild the host with the same session ID, peer ID, seats, tokens, moves and `gameStarted`. It SHALL start in `reconnecting` and wait for that guest (with no saved seat it starts in `waiting`). IF `packId`, `game` or `maxPlayers` in the state differ from the options, THEN it SHALL throw `P2pError("protocol")`. The `maxPlayers` comparison uses the effective value (chess is always 2).
 - **R5.3** `createP2pHost({ sessionId })` SHALL use the given ID. Without it the random ID stays.
 - **R5.4** `checkConnection()` SHALL ping at once. IF no reply arrives in 5 s, THEN it SHALL start reconnecting.
@@ -124,7 +128,7 @@ The old test checked: both players present, 2 moves restored, same FEN on both s
 
 ### R8. Shared interface
 
-All of these SHALL be added exactly as in your prompt (plus the `"join-queued"` signal kind from Q1 and the `"disconnected"` transport state): `sessionId?`, `resume?`, `rejoinToken?`, `getIceServers?` (called per new connection, falls back to `iceServers`), `iceTransportPolicy?`, `sendMove(string | object)`, `exportHostState()`, `checkConnection()`, `squares?`, `onPeerMove` detail, `onMoveRejected?`, `onRejoinToken?`, status `"reconnecting"`, error kinds `"host-unavailable"` and `"version-mismatch"`, and `P2pInvite.v?`. `P2pHostState` is a new exported type.
+All of these SHALL be added exactly as in your prompt (plus the `"join-queued"` signal kind from Q1, the `"disconnected"` transport state, and `onSignallingNeeded?` from R20): `sessionId?`, `resume?`, `rejoinToken?`, `getIceServers?` (called per new connection, falls back to `iceServers`), `iceTransportPolicy?`, `sendMove(string | object)`, `exportHostState()`, `checkConnection()`, `squares?`, `onPeerMove` detail, `onMoveRejected?`, `onRejoinToken?`, status `"reconnecting"`, error kinds `"host-unavailable"` and `"version-mismatch"`, and `P2pInvite.v?`. `P2pHostState` is a new exported type.
 
 ### R9. Known bugs (each gets a failing test first)
 
@@ -140,10 +144,10 @@ All of these SHALL be added exactly as in your prompt (plus the `"join-queued"` 
 ### R10. Tests and delivery
 
 - **R10.1** Tests SHALL use the in-memory transport, a fake `RTCPeerConnection` for transport tests, and fake timers. They SHALL cover every bug and these scenarios: two guests join together (one seated, the other ends with `session-full` as the last event); first guest fails and the next gets the seat; guest drops after 5 moves and rejoins; reloaded guest with numbering from 1; stranger cannot take a held seat; castling, en passant and promotion with squares; host export, restart, resume and guest reconnect; old-attempt signals ignored; old-version chess guest refused with `version-mismatch`.
-- **R10.2** `npm test` and `npm run build` SHALL pass. Baseline before my changes: `npx vitest run test/p2p` passes (11 tests). I have not yet run the full `npm test` or `npm run build` on this tree. I will run them before the first change and report any existing failure.
+- **R10.2** `npm test`, `tsc --noEmit` and `npm run build` SHALL pass at the end of every task. Baseline on `fa60022` (as you reported): 260 tests pass, no `tsc` errors, build succeeds. Task 1 confirms this before any code change. I will report any existing failure.
 - **R10.3** I SHALL NOT weaken or delete tests. I SHALL NOT add dependencies, merge or publish. I SHALL update `CHANGELOG.md`.
 - **R10.4** At the end I SHALL list every exported type or function added or changed.
-- **R10.5** Every item in sections R11 to R17 and the "also" items (R4.12 to R4.16) SHALL have its own failing-first test, listed in `design.md` section 12.
+- **R10.5** Every item in sections R11 to R22 and the "also" items (R4.12 to R4.16) SHALL have its own failing-first test, listed in `design.md` section 12.
 
 ### R11. Replayed signals (request IDs)
 
@@ -151,9 +155,9 @@ The app's mailbox can replay up to 10 minutes of messages after a reload.
 
 - **R11.1** THE guest SHALL put a random `requestId` (at least 64 bits, `crypto.getRandomValues`) in every `join-request` and `reconnect`. THE host SHALL echo it in `join-ok`, `join-queued` and `join-reject`. THE host SHALL also put it in the `offer` it sends for that request.
 - **R11.2** THE guest SHALL ignore a reply (`join-ok`, `join-queued`, `join-reject`, `offer`) whose `requestId` is not its current one.
-- **R11.3** All retries within one reconnect SHALL use the same `requestId`. A new reconnect episode (after another drop) SHALL use a new one.
-- **R11.4** THE host SHALL ignore a `requestId` that already produced a link. WHILE an attempt for a `requestId` is in progress, repeats of it SHALL be ignored. A failed attempt does not block the same `requestId` from trying again.
-- **R11.5** A guest that is `connected` SHALL ignore every `offer`. THE host SHALL ignore (not answer with `session-full`) an old `join-request` from a guest that already holds a `taken` seat.
+- **R11.3** All retries within one reconnect SHALL use the same `requestId`, except after a lost `welcome` (R4.17), where the guest makes a new one. A new reconnect episode (after another drop) SHALL also use a new one.
+- **R11.4** THE host SHALL ignore a `requestId` that already produced a link. WHILE an attempt for a `requestId` is in progress, repeats of that same `requestId` SHALL be ignored. A failed attempt does not block the same `requestId` from trying again. (A different, newer `requestId` replaces the attempt: R19.)
+- **R11.5** A guest that is `connected` SHALL ignore every `offer`. A `join-request` from a seated guest is handled by R1.7.
 
 ### R12. Old card peers
 
@@ -178,6 +182,42 @@ See R4.2 and R4.5.
 ### R17. Guest sequence reset
 
 See R4.7. Test: restart the host after 10 moves, then play 4 more, and compare moves and FEN on both sides.
+
+### R18. Confirm both sides before taking a seat
+
+An open channel on the host does not prove that the guest's side opened.
+
+- **R18.1** WHEN its channel opens, THE guest SHALL send `hello` first. This applies to a first join and to a reconnect.
+- **R18.2** THE host SHALL call `take()` (first join) or `swapLink()` (reconnect) only after that `hello` arrives on the new link, inside the existing 20 s (reservation) or 15 s (reconnect attempt) limit. Then it sends `welcome`.
+- **R18.3** THE host SHALL handle this `hello` outside the old link's sequence tracking (R4.7).
+- **R18.4** THE guest SHALL keep its 3 s retry and 120 s timers until `welcome` arrives, not only until the channel opens. THE guest status becomes `connected` when `welcome` arrives. The wait for `welcome` is bounded by R4.17 (reconnect) and R2.6 (first join).
+- **R18.5** Old card guests already send `hello` after connecting, so the same rule applies to them.
+
+### R19. One reconnect attempt per seat
+
+- **R19.1** WHEN a `reconnect` with a valid token and a **newer** `requestId` arrives for a seat that already has an attempt in progress, THE host SHALL close the older attempt and start the new one.
+- **R19.2** A repeat of the same `requestId` SHALL still be ignored while its attempt is running (R11.4).
+
+### R20. Signalling hint
+
+- **R20.1** New optional event `onSignallingNeeded?(needed: boolean)`. THE session SHALL fire it once at the start, and after that only when the value changes.
+- **R20.2** Host: `true` while any seat is `open`, `reserved`, degraded or held. `false` when every seat is `taken` with its link up, and after close.
+- **R20.3** Guest: `true` until connected, and again while reconnecting. `false` after a failure, after a host `bye`, and after close.
+- **R20.4** Reason: in a full group game the host correctly stays `connected` when one guest drops (R1.10), so the app cannot tell from the status that it must listen for the rejoin.
+
+### R21. Old card guests in saved host data
+
+- **R21.1** `exportHostState()` SHALL leave out old card guests, because they have no rejoin token.
+- **R21.2** THE JSDoc SHALL say that for cards, `resume` restores seats only, not game actions.
+
+### R22. Generic core
+
+Internal structure only. The shared public interface does not change.
+
+- **R22.1** THE core (session ID, seats, queue, signalling, reconnect, host export and resume, message delivery) SHALL NOT import `chess.js` or contain chess rules.
+- **R22.2** AN internal rules plug-in SHALL validate and apply an action (from which seat, to which state), take a snapshot, and load a snapshot. Chess is one plug-in and uses `ChessSyncEngine`. Cards use a pass-through plug-in that accepts actions as they do today.
+- **R22.3** All time limits and the queue size SHALL live in one defaults object that can be overridden internally and in tests.
+- **R22.4** THE plug-in interface SHALL NOT be exported from `index.ts`. No ride, payment or other new features are added.
 
 ## 3. Out of scope
 
