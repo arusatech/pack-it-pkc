@@ -236,6 +236,8 @@ export class P2pSessionImpl implements P2pSession {
   /** Guest: host peer id */
   private hostPeerId: string | null = null;
   private guestTransport: P2pTransport | null = null;
+  /** Guest: a cards host that sends no ids (an old host): its replies carry no requestId. */
+  private legacyHost = false;
 
   constructor(
     role: P2pRole,
@@ -300,6 +302,7 @@ export class P2pSessionImpl implements P2pSession {
       this.sessionId = inv.sessionId;
       this.gameId = inv.packId;
       this.hostPeerId = inv.hostPeerId;
+      this.legacyHost = !this.rules.requiresV2 && inv.v === undefined;
       this.inviteTtlMs = this.limits.inviteTtlMs;
       this.fingerprint = inv.fingerprint;
       this.playersInternal = [{ peerId: this.peerId, displayName: this.displayName }];
@@ -854,6 +857,7 @@ export class P2pSessionImpl implements P2pSession {
       connectTimeoutMs: this.limits.connectTimeoutMs,
       kind: this.transportKind,
       memoryHubId: this.memoryHubId,
+      legacyIds: this.legacyHost,
     });
     this.guestTransport = transport;
     transport.onMessage((raw) => {
@@ -1148,7 +1152,10 @@ export class P2pSessionImpl implements P2pSession {
     // mailbox may replay older replies.
     const body = msg.body as { requestId?: unknown; reason?: unknown } | null;
     if (typeof body !== "object" || body === null) return;
-    if (body.requestId !== this.requestId) return;
+    // An old host sends no request id: its replies count, from the host only.
+    if (body.requestId !== this.requestId && !(this.legacyHost && body.requestId === undefined)) {
+      return;
+    }
 
     if (msg.kind === "join-queued") {
       // Once, and only while we are still waiting for an answer.
