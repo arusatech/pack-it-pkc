@@ -197,6 +197,22 @@ export interface P2pSession {
   offerDraw(): void;
   replyDraw(accept: boolean): void;
   requestSync(): void;
+  /**
+   * Host: the state to save so the host can start again after an app restart
+   * (pass it back as `CreateP2pHostOptions.resume`). Guest: `null`.
+   *
+   * SECURITY: the result holds the invite ticket and rejoin tokens. Store it
+   * like a credential and never log it.
+   */
+  exportHostState(): P2pHostState | null;
+  /**
+   * Check that the link still works, for example when the app returns to the
+   * foreground. Sends a ping now. If nothing at all arrives within 5 s, the
+   * link counts as lost and reconnecting starts (a guest) or the seat is held
+   * (the host). Does nothing while already reconnecting, after the match
+   * ended, or after `close()`.
+   */
+  checkConnection(): void;
   close(): void;
 }
 

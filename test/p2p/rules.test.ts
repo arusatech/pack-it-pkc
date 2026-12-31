@@ -13,6 +13,7 @@ import { createCardsRules } from "../../src/p2p/rules-cards.js";
 import { createChessRules } from "../../src/p2p/rules-chess.js";
 import type { P2pRules } from "../../src/p2p/rules.js";
 import { createHostWithRules, joinWithRules } from "../../src/p2p/session.js";
+import { vanish } from "./helpers.js";
 
 function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
@@ -70,8 +71,9 @@ function counterRules(): P2pRules {
     },
     snapshot: () => ({ fen: String(value), moves: [...hist] }),
     load(state) {
-      value = Number(state.fen) || 0;
       hist = [...state.moves];
+      // A saved host state has no value, only the history: work it out from that.
+      value = state.fen === "" ? hist.reduce((sum, h) => sum + Number(h), 0) : Number(state.fen) || 0;
     },
     position: () => String(value),
     history: () => [...hist],
@@ -220,6 +222,46 @@ describe("RV-F1: a non-chess plug-in works through join and action", () => {
     guest.close();
   });
 
+  it("a non-chess plug-in survives a host restart: export, resume, guest reconnects", async () => {
+    const hub = new MemorySignallingHub();
+    const { host, join } = counterPair(hub, "ctr7");
+    const guest = join(host.createInvite(), "g", { reconnectRetryMs: 50 });
+    await waitFor(() => host.status === "connected" && guest.status === "connected");
+    host.sendAction({ add: 2 });
+    await waitFor(() => guest.getFen() === "2");
+    guest.sendAction({ add: 3 });
+    await waitFor(() => host.getFen() === "5" && guest.getFen() === "5");
+
+    const state = host.exportHostState()!;
+    expect(state.moves).toEqual(["+2", "+3"]);
+    vanish(host); // the host app is killed
+    const host2 = createHostWithRules(
+      {
+        packId: state.packId,
+        game: state.game,
+        maxPlayers: state.maxPlayers,
+        displayName: "Host",
+        signalling: hub.createAdapter("h"),
+        peerId: "h",
+        transportKind: "memory",
+        memoryHubId: "ctr7",
+        resume: state,
+      },
+      counterRules(),
+    );
+    expect(host2.getFen()).toBe("5");
+    expect(host2.sessionId).toBe(host.sessionId);
+    await waitFor(() => host2.status === "connected" && guest.status === "connected");
+    expect(guest.getFen()).toBe("5");
+
+    guest.sendAction({ add: 1 });
+    await waitFor(() => host2.getFen() === "6" && guest.getFen() === "6");
+    host2.sendAction({ add: -2 });
+    await waitFor(() => host2.getFen() === "4" && guest.getFen() === "4");
+    expect(guest.getMoves()).toEqual(["+2", "+3", "+1", "-2"]);
+    host2.close();
+    guest.close();
+  });
   it("sendMove is refused when the plug-in has no moves", async () => {
     const hub = new MemorySignallingHub();
     const { host } = counterPair(hub, "ctr4");

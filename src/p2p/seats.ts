@@ -190,6 +190,27 @@ export class SeatTable {
     };
   }
 
+  /**
+   * Restart: a saved guest takes its seat again, with no link. The seat is
+   * held until `holdUntil`, so only the owner's token can get back in.
+   */
+  restoreHeld(
+    seat: number,
+    guest: { guestId: string; token: string; displayName: string },
+    holdUntil: number,
+  ): void {
+    const s = this.seat(seat);
+    if (s.state !== "open") throw new Error(`Seat ${seat} is not open`);
+    this.seats[seat - 1] = {
+      state: "taken",
+      guestId: guest.guestId,
+      token: guest.token,
+      displayName: guest.displayName,
+      link: "held",
+      holdUntil,
+      legacy: false,
+    };
+  }
   /** Seat whose rejoin token equals `token`, or null. Constant-time compare. */
   findByToken(token: string): number | null {
     let found: number | null = null;

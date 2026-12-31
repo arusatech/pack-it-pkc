@@ -6,6 +6,7 @@ import {
   decodeEnvelope,
   encodeEnvelope,
   parseHelloPayload,
+  parseHostState,
   parseJoinRequestBody,
   parseMoveReject,
   parseReconnectBody,
@@ -31,6 +32,7 @@ import {
 import type {
   CreateP2pHostOptions,
   JoinP2pSessionOptions,
+  P2pHostState,
   P2pInvite,
   P2pMode,
   P2pMoveSquares,
@@ -93,7 +95,7 @@ function rejectError(reason: unknown): P2pError {
 }
 
 function hashTicketSeed(s: string): string {
-  // Lightweight fingerprint — not a security boundary; host app can replace.
+  // Lightweight fingerprint â€” not a security boundary; host app can replace.
   let h = 2166136261;
   for (let i = 0; i < s.length; i++) {
     h ^= s.charCodeAt(i);
@@ -109,6 +111,8 @@ type PeerLink = {
   seat: number;
   missedPings: number;
   alive: boolean;
+  /** Set by checkConnection: the link is dropped if nothing arrives by then. */
+  checkTimer?: ReturnType<typeof setTimeout>;
 };
 
 /** A seat held for a guest while WebRTC connects and the guest's hello is awaited. */
@@ -188,6 +192,8 @@ export class P2pSessionImpl implements P2pSession {
   private fingerprint: string;
   private inviteTtlMs: number;
   private gameStarted = false;
+  /** Host: the last invite made, kept for exportHostState. */
+  private lastInvite: P2pInvite | null = null;
   private closed = false;
   /** Host: seats, join queue and links. */
   private seatTable = new SeatTable({ guestSeats: 1, queueMax: 0 });
@@ -217,6 +223,8 @@ export class P2pSessionImpl implements P2pSession {
   private ended = false;
   /** Guest: pings sent since the host last said anything. */
   private guestMissedPongs = 0;
+  /** Guest: set by checkConnection; the link is dropped if nothing arrives by then. */
+  private checkTimer: ReturnType<typeof setTimeout> | null = null;
   /** Host: hold timers, by seat. */
   private holdTimers = new Map<number, ReturnType<typeof setTimeout>>();
   /** Host: reconnect attempts waiting for a hello, by seat. At most one per seat. */
@@ -263,15 +271,23 @@ export class P2pSessionImpl implements P2pSession {
         this.maxPlayers = this.rules.fixedPlayers;
         this.mode = this.maxPlayers <= 2 ? "duel" : "group";
       }
-      this.sessionId = randomId("sess");
+      // A saved state is checked before anything is subscribed or started, so a
+      // bad one leaves nothing behind.
+      const state = h.resume !== undefined ? this.checkResume(h) : null;
+      if (state) this.peerId = state.peerId;
+      this.sessionId = state?.sessionId ?? h.sessionId ?? randomId("sess");
       this.gameId = h.packId;
       this.inviteTtlMs = h.inviteTtlMs ?? this.limits.inviteTtlMs;
-      this.fingerprint = h.fingerprint ?? hashTicketSeed(this.peerId + this.sessionId);
+      this.fingerprint =
+        h.fingerprint ??
+        state?.invite?.fingerprint ??
+        hashTicketSeed(this.peerId + this.sessionId);
       this.playersInternal = [{ peerId: this.peerId, displayName: this.displayName }];
       this.seatTable = new SeatTable({
         guestSeats: this.maxPlayers - 1,
         queueMax: this.limits.queueMax,
       });
+      if (state) this.restoreFromState(state);
       this.refreshStatus();
       this.unsubSignal = this.signalling.onSignal((m) => this.onHostSignal(m));
       this.startPingLoop();
@@ -349,6 +365,7 @@ export class P2pSessionImpl implements P2pSession {
       expiresAt: this.ticketExpires,
       v: P2P_PROTOCOL_VERSION,
     };
+    this.lastInvite = invite;
     this.events.onInvite?.(invite);
     void this.signalling.sendSignal({
       kind: "invite",
@@ -454,6 +471,128 @@ export class P2pSessionImpl implements P2pSession {
     });
   }
 
+  exportHostState(): P2pHostState | null {
+    if (this.role !== "host") return null;
+    const seats: P2pHostState["seats"] = [];
+    this.seatTable.all().forEach((s, i) => {
+      if (s.state === "taken" && !s.legacy && s.token !== null) {
+        seats.push({
+          seat: i + 1,
+          peerId: s.guestId,
+          displayName: s.displayName,
+          rejoinToken: s.token,
+        });
+      }
+    });
+    return {
+      v: 1,
+      sessionId: this.sessionId,
+      peerId: this.peerId,
+      packId: this.packId,
+      game: this.game,
+      maxPlayers: this.maxPlayers,
+      gameStarted: this.gameStarted,
+      invite: this.lastInvite ? { ...this.lastInvite } : null,
+      moves: [...this.rules.history()],
+      seats,
+    };
+  }
+
+  checkConnection(): void {
+    if (this.closed) return;
+    const ping = (): P2pEnvelope => ({
+      type: "ping",
+      sessionId: this.sessionId,
+      seq: this.seqOut.issue(),
+      gameId: this.gameId,
+      fromPeerId: this.peerId,
+    });
+    if (this.role === "host") {
+      for (const [id, link] of this.links) {
+        if (!link.alive) continue;
+        const seat = this.seatTable.seat(link.seat);
+        if (seat.state !== "taken" || seat.link === "held") continue;
+        this.trySendRaw(link.transport, ping());
+        // One timer per link: asking again restarts it, it does not stack.
+        if (link.checkTimer) clearTimeout(link.checkTimer);
+        link.checkTimer = setTimeout(() => {
+          link.checkTimer = undefined;
+          if (this.links.get(id) === link) this.linkLost(id);
+        }, this.limits.checkReplyMs);
+      }
+      return;
+    }
+    if (
+      this.failed ||
+      this.ended ||
+      !this.welcomed ||
+      this.episode ||
+      this.status === "reconnecting" ||
+      !this.guestTransport
+    ) {
+      return;
+    }
+    this.trySendRaw(this.guestTransport, ping());
+    if (this.checkTimer) clearTimeout(this.checkTimer);
+    this.checkTimer = setTimeout(() => {
+      this.checkTimer = null;
+      this.guestLinkLost();
+    }, this.limits.checkReplyMs);
+  }
+
+  /** Host: check a saved state against the options. Throws `protocol`. */
+  private checkResume(h: CreateP2pHostOptions): P2pHostState {
+    const bad = (why: string) => new P2pError("protocol", `Cannot resume: ${why}`);
+    const state = parseHostState(h.resume);
+    if (!state) throw bad("the saved state is not valid");
+    if (h.sessionId !== undefined && h.sessionId !== state.sessionId) {
+      throw bad("sessionId differs from the saved state");
+    }
+    if (h.peerId !== undefined && h.peerId !== state.peerId) {
+      throw bad("peerId differs from the saved state");
+    }
+    if (state.packId !== this.packId || state.game !== this.game) {
+      throw bad("packId or game differs from the saved state");
+    }
+    if (state.maxPlayers !== this.maxPlayers) {
+      throw bad("maxPlayers differs from the saved state");
+    }
+    const inv = state.invite;
+    if (inv && (inv.sessionId !== state.sessionId || inv.hostPeerId !== state.peerId)) {
+      throw bad("the saved invite does not belong to this session");
+    }
+    if (state.moves.length > 0) {
+      try {
+        this.rules.load({ fen: "", moves: state.moves });
+      } catch {
+        throw bad("the saved moves cannot be replayed");
+      }
+    }
+    return state;
+  }
+
+  /** Host: put a checked state back. Every saved guest holds its seat until it returns. */
+  private restoreFromState(state: P2pHostState): void {
+    this.gameStarted = state.gameStarted;
+    if (state.invite) {
+      this.lastInvite = { ...state.invite };
+      this.activeTicket = state.invite.ticket;
+      this.ticketExpires = state.invite.expiresAt;
+    }
+    for (const s of state.seats) {
+      this.seatTable.restoreHeld(
+        s.seat,
+        { guestId: s.peerId, token: s.rejoinToken, displayName: s.displayName },
+        Date.now() + this.limits.holdMs,
+      );
+      this.playersInternal.push({ peerId: s.peerId, displayName: s.displayName });
+      this.holdTimers.set(
+        s.seat,
+        setTimeout(() => this.expireHold(s.seat, s.peerId), this.limits.holdMs),
+      );
+    }
+  }
+
   close(): void {
     if (this.closed) return;
     this.closed = true;
@@ -537,7 +676,10 @@ export class P2pSessionImpl implements P2pSession {
       res.transport.close();
     }
     this.reservations.clear();
-    for (const link of this.links.values()) link.transport.close();
+    for (const link of this.links.values()) {
+      if (link.checkTimer) clearTimeout(link.checkTimer);
+      link.transport.close();
+    }
     this.links.clear();
     this.guestTransport?.close();
     this.guestTransport = null;
@@ -604,6 +746,8 @@ export class P2pSessionImpl implements P2pSession {
   private linkLost(peerId: string): void {
     const link = this.links.get(peerId);
     if (!link || this.closed) return;
+    if (link.checkTimer) clearTimeout(link.checkTimer);
+    link.checkTimer = undefined;
     const seat = this.seatTable.seat(link.seat);
     if (seat.state !== "taken" || seat.link === "held") return;
     if (seat.legacy || seat.token === null) {
@@ -630,7 +774,7 @@ export class P2pSessionImpl implements P2pSession {
     if (this.closed) return;
     const seat = this.seatTable.seat(seatNo);
     if (seat.state !== "taken" || seat.link !== "held" || seat.guestId !== peerId) return;
-    this.dropPeer(peerId, "hold-expired");
+    this.releaseSeat(seatNo, peerId, "hold-expired");
   }
 
   /**
@@ -654,18 +798,30 @@ export class P2pSessionImpl implements P2pSession {
   private dropPeer(peerId: string, reason: string): void {
     const link = this.links.get(peerId);
     if (!link) return;
-    const timer = this.holdTimers.get(link.seat);
+    this.releaseSeat(link.seat, peerId, reason);
+  }
+
+  /**
+   * Release a seat and everything tied to it. The guest may have no link: a
+   * seat restored after a restart is held with none.
+   */
+  private releaseSeat(seatNo: number, peerId: string, reason: string): void {
+    const timer = this.holdTimers.get(seatNo);
     if (timer) clearTimeout(timer);
-    this.holdTimers.delete(link.seat);
-    this.cancelPendingAttempt(link.seat);
-    this.links.delete(peerId);
-    link.alive = false;
-    try {
-      link.transport.close();
-    } catch {
-      /* ignore */
+    this.holdTimers.delete(seatNo);
+    this.cancelPendingAttempt(seatNo);
+    const link = this.links.get(peerId);
+    if (link) {
+      if (link.checkTimer) clearTimeout(link.checkTimer);
+      this.links.delete(peerId);
+      link.alive = false;
+      try {
+        link.transport.close();
+      } catch {
+        /* ignore */
+      }
     }
-    this.seatTable.release(link.seat);
+    this.seatTable.release(seatNo);
     this.playersInternal = this.playersInternal.filter((p) => p.peerId !== peerId);
     this.events.onPlayerLeft?.(peerId);
     if (this.mode === "duel" && !this.closed) {
@@ -745,6 +901,8 @@ export class P2pSessionImpl implements P2pSession {
     const transport = this.guestTransport;
     this.guestTransport = null;
     this.guestMissedPongs = 0;
+    if (this.checkTimer) clearTimeout(this.checkTimer);
+    this.checkTimer = null;
     try {
       transport?.close();
     } catch {
@@ -882,6 +1040,8 @@ export class P2pSessionImpl implements P2pSession {
   }
 
   private clearGuestTimers(): void {
+    if (this.checkTimer) clearTimeout(this.checkTimer);
+    this.checkTimer = null;
     if (this.waitTimer) clearTimeout(this.waitTimer);
     if (this.welcomeTimer) clearTimeout(this.welcomeTimer);
     this.waitTimer = null;
@@ -1466,6 +1626,7 @@ export class P2pSessionImpl implements P2pSession {
     const oldLink = this.links.get(oldId);
     this.links.delete(oldId);
     if (oldLink) {
+      if (oldLink.checkTimer) clearTimeout(oldLink.checkTimer);
       oldLink.alive = false;
       try {
         oldLink.transport.close();
@@ -1591,6 +1752,9 @@ export class P2pSessionImpl implements P2pSession {
     if (env.sessionId !== this.sessionId || env.gameId !== this.gameId) return;
     // A guest speaks only for itself.
     if (env.fromPeerId !== fromPeerId) return;
+    // Anything from the guest answers a checkConnection.
+    if (link.checkTimer) clearTimeout(link.checkTimer);
+    link.checkTimer = undefined;
     if (env.type !== "ping" && env.type !== "pong" && env.type !== "ack") {
       if (!this.seqIn.accept(fromPeerId, env.seq)) return;
     }
@@ -1691,6 +1855,8 @@ export class P2pSessionImpl implements P2pSession {
     }
     if (env.sessionId !== this.sessionId || env.gameId !== this.gameId) return;
     this.guestMissedPongs = 0; // the host is there
+    if (this.checkTimer) clearTimeout(this.checkTimer);
+    this.checkTimer = null;
     if (env.type !== "ping" && env.type !== "pong" && env.type !== "ack") {
       if (!this.seqIn.accept(env.fromPeerId, env.seq)) return;
     }
@@ -1852,7 +2018,7 @@ export class P2pSessionImpl implements P2pSession {
   }
 
   private hostApplyAndRelayAction(fromPeerId: string, action: unknown): void {
-    // v1 cards: no rules engine yet — host accepts and relays in order.
+    // v1 cards: no rules engine yet â€” host accepts and relays in order.
     // Refuse empty joins after start is handled at join; actions mark started.
     if (action === undefined) {
       throw new P2pError("illegal-action", "Empty action");
