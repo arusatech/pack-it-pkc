@@ -5,7 +5,7 @@
 
 import { ChessSyncEngine } from "./chess-sync.js";
 import { P2pError } from "./errors.js";
-import { parseMovePayload } from "./messages.js";
+import { parseMoveEcho, parseMovePayload } from "./messages.js";
 import type { P2pRules } from "./rules.js";
 import type { P2pMoveSquares } from "./types.js";
 
@@ -34,7 +34,13 @@ export function createChessRules(): P2pRules {
         const m = engine.applyMove("san" in a ? a.san : a);
         return {
           ok: true,
-          echo: { san: m.san },
+          echo: {
+            san: m.san,
+            from: m.from,
+            to: m.to,
+            ...(m.promotion ? { promotion: m.promotion } : {}),
+            ply: m.ply,
+          },
           event: {
             type: "move",
             san: m.san,
@@ -56,20 +62,35 @@ export function createChessRules(): P2pRules {
     },
 
     applyEcho(echo) {
-      const san = (echo as { san?: unknown } | null)?.san;
-      if (typeof san !== "string") return { kind: "ignored" };
-      const applied = engine.applySan(san);
-      return { kind: "applied", event: { type: "move", san: applied } };
+      const e = parseMoveEcho(echo);
+      if (!e) return { kind: "ignored" };
+      const have = engine.getMoves().length;
+      if (e.ply <= have) return { kind: "ignored" }; // already applied
+      if (e.ply > have + 1) return { kind: "gap" }; // we missed one: ask for a sync
+      // The SAN decides. The squares are for the app: the event reports the
+      // ones the engine worked out, never the ones the message claimed.
+      const m = engine.applyMove(e.san);
+      return {
+        kind: "applied",
+        event: {
+          type: "move",
+          san: m.san,
+          detail: {
+            from: m.from,
+            to: m.to,
+            ...(m.promotion ? { promotion: m.promotion } : {}),
+            ply: m.ply,
+          },
+        },
+      };
     },
-
     snapshot: () => engine.snapshot(),
     load: (state) => engine.loadState(state),
     position: () => engine.getFen(),
     history: () => engine.getMoves(),
 
     fromMoveInput(move) {
-      if (typeof move === "string") return { san: move };
-      const parsed = parseMovePayload(move);
+      const parsed = parseMovePayload(typeof move === "string" ? { san: move } : move);
       if (!parsed) throw new P2pError("illegal-move", "Invalid move");
       return parsed;
     },

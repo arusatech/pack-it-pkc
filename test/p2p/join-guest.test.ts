@@ -16,7 +16,7 @@ import {
 import { createChessRules } from "../../src/p2p/rules-chess.js";
 import { joinWithRules } from "../../src/p2p/session.js";
 import { asTestSession } from "../../src/p2p/index.js";
-import { makeGuest, makeHost, rid, settle } from "./helpers.js";
+import { RawHost, makeGuest, makeHost, makeInvite, rid, settle } from "./helpers.js";
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -28,22 +28,6 @@ afterEach(() => {
 });
 
 // --- helpers -----------------------------------------------------------------------
-
-function makeInvite(over: Partial<P2pInvite> = {}): P2pInvite {
-  return {
-    packId: "Games/Chess.pkc",
-    game: "chess",
-    mode: "duel",
-    maxPlayers: 2,
-    hostPeerId: "host-1",
-    sessionId: "sess-1",
-    ticket: "tkt-1",
-    fingerprint: "fp",
-    expiresAt: Date.now() + 10 * 60_000,
-    v: 2,
-    ...over,
-  };
-}
 
 /** Everything the app would see, in order. */
 function eventLog() {
@@ -70,81 +54,6 @@ function eventLog() {
     bind: (_s: P2pSession) => {},
     hints: () => log.filter((l) => l.startsWith("hint:")),
   };
-}
-
-/** The host side, by hand. It records what it receives and answers only when told. */
-class RawHost {
-  sig;
-  received: P2pSignalMessage[] = [];
-  messages: string[] = [];
-  t: P2pTransport | null = null;
-  constructor(
-    hub: MemorySignallingHub,
-    readonly inv: P2pInvite,
-    readonly hubId: string,
-  ) {
-    this.sig = hub.createAdapter(inv.hostPeerId);
-    this.sig.onSignal((m) => this.received.push(m));
-  }
-  joins(): P2pSignalMessage[] {
-    // The guest's transport also sends ready probes, which have no ticket.
-    return this.received.filter(
-      (m) => m.kind === "join-request" && Boolean((m.body as { ticket?: string }).ticket),
-    );
-  }
-  get guestId(): string {
-    return this.joins().at(-1)!.fromPeerId;
-  }
-  get requestId(): string {
-    return (this.joins().at(-1)!.body as { requestId: string }).requestId;
-  }
-  /** Reply to the guest. `requestId`: undefined = the guest's own, null = none. */
-  reply(
-    kind: P2pSignalKind,
-    extra: Record<string, unknown> = {},
-    requestId?: string | null,
-    over: { fromPeerId?: string; sessionId?: string } = {},
-  ): void | Promise<void> {
-    const id = requestId === undefined ? this.requestId : requestId;
-    return this.sig.sendSignal({
-      kind,
-      sessionId: over.sessionId ?? this.inv.sessionId,
-      fromPeerId: over.fromPeerId ?? this.inv.hostPeerId,
-      toPeerId: this.guestId,
-      body: { ...extra, ...(id ? { requestId: id } : {}) },
-    });
-  }
-  /** Open the data channel, as a real host does after join-ok. */
-  connect(): void {
-    this.t = createTransport({
-      localPeerId: this.inv.hostPeerId,
-      sessionId: this.inv.sessionId,
-      signalling: this.sig,
-      kind: "memory",
-      memoryHubId: this.hubId,
-    });
-    this.t.onMessage((m) => this.messages.push(m));
-    void this.t
-      .connectAsHost(this.guestId, { attemptId: 1, requestId: this.requestId })
-      .catch(() => undefined);
-  }
-  welcome(): void {
-    this.t!.send(
-      encodeEnvelope({
-        type: "welcome",
-        sessionId: this.inv.sessionId,
-        seq: 1,
-        gameId: this.inv.packId,
-        fromPeerId: this.inv.hostPeerId,
-        payload: {
-          players: [{ peerId: this.inv.hostPeerId, displayName: "Host" }],
-          seat: 1,
-          state: { fen: "", moves: [] },
-          v: 2,
-        },
-      }),
-    );
-  }
 }
 
 function guestWith(
@@ -501,7 +410,7 @@ describe("RV-H2: a welcome that never arrives fails the join at 30 s", () => {
     host.connect();
     await settle(29_000);
     host.welcome();
-    await settle(120_000);
+    await settle(40_000); // past the 30 s limit; the raw host never answers pings, so stop before 60 s
     expect(g.status).toBe("connected");
     expect(log.log.some((l) => l.startsWith("error:"))).toBe(false);
     g.close();
@@ -553,7 +462,7 @@ describe("RV-C1: once seated, join replies are ignored", () => {
     host.reply("join-reject", { reason: "session-full" }, mine); // even the current one
     host.reply("join-queued", {}, mine);
     host.reply("join-ok", { hostPeerId: "host-1" }, mine);
-    await settle(60_000);
+    await settle(40_000); // the raw host never answers pings, so stop before the ping limit
     expect(log.log.length).toBe(before);
     expect(g.status).toBe("connected");
     g.close();

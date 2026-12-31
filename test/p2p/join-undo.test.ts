@@ -213,8 +213,13 @@ describe("6c-2: a link whose sends keep failing is dropped at the ping limit", (
     await settle(44_900); // pings at 15, 30, 45 s: 3 misses, the limit is "more than 3"
     expect(ids(host)).toEqual(["host-1", "g"]);
     expect(left).toEqual([]);
-    await settle(15_100); // the 4th ping, at 60 s
+    await settle(15_100); // the 4th ping, at 60 s: the link is lost
     expect(broken.calls()).toBeGreaterThanOrEqual(4);
+    // The seat is held for the guest for 120 s before it is released.
+    expect(host.status).toBe("reconnecting");
+    expect(ids(host)).toEqual(["host-1", "g"]);
+    expect(left).toEqual([]);
+    await settle(120_100);
     expect(ids(host)).toEqual(["host-1"]);
     expect(left).toEqual(["g"]);
     expect(peerLeft).toHaveLength(1);
@@ -235,6 +240,9 @@ describe("6c-2: a link whose sends keep failing is dropped at the ping limit", (
     await settle(1_000);
     expect(left).toEqual([]);
     await settle(1_000);
+    expect(host.status).toBe("reconnecting"); // lost at the second ping, now held
+    expect(left).toEqual([]);
+    await settle(120_100);
     expect(left).toEqual(["g"]);
     void guest;
     host.close();
@@ -247,6 +255,9 @@ describe("6c-2: a link whose sends keep failing is dropped at the ping limit", (
     const ghost = await seatRaw(hub, "u2c", invite, "ghost", 1); // never answers pings
     expect(ids(host)).toEqual(["host-1", "ghost"]);
     await settle(60_100);
+    expect(host.status).toBe("reconnecting"); // held for 120 s
+    expect(ids(host)).toEqual(["host-1", "ghost"]);
+    await settle(120_100);
     expect(ids(host)).toEqual(["host-1"]);
     void ghost;
     host.close();

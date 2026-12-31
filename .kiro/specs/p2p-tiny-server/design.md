@@ -381,7 +381,7 @@ Test files: `test/p2p/seats.test.ts` (pure), `test/p2p/transport.test.ts` (fake 
 - **3 s offer resend and existing tests.** The memory transport used to resend every 25 ms. The guest arms before it sends the `join-request`, so the first offer is received. The one-shot-offer test checks this.
 - **Moving to `hello`-first changes timing.** The guest becomes `connected` on `welcome` instead of when the channel opens, and no longer calls `requestSync()` after connecting. Existing tests wait for `connected` on both sides, so they still hold. This is checked in task 6.
 - **Replay can supersede one attempt** (section 8.5). It converges on the guest's next retry.
-- **Old group test uses `killPeerChannelForTests`.** That helper sets guest status `paused`. It will set `reconnecting` instead (task 8a). The existing group test's wait condition still holds.
+- **Old group test uses `killPeerChannelForTests`.** That helper used to set guest status `paused`; it now lets the transport report `closed`, which the guest turns into `reconnecting` (task 8a). The group test's wait condition changed from "host lists 5 players or the guest is `paused`" to "the guest is `reconnecting`", because the host now holds the seat for 120 s and still lists 6 players.
 - **Plug-in snapshot type.** The plug-in's snapshot keeps the public `P2pChessSyncState` shape (`fen`, `moves`, `squares`), because `onSync` and `onMoveRejected` expose it. The counter test plug-in maps its value into `fen` and its history into `moves`.
 - **Legacy peers** accept ID-less messages by design. The exemption is per peer and limited to cards.
 

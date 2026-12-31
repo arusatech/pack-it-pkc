@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   MemorySignallingHub,
   P2pError,
+  asTestSession,
   createP2pHost,
   joinP2pSession,
   resetMemoryTransports,
@@ -102,7 +103,11 @@ function counterPair(
     counterRules(),
     extra.limits,
   );
-  const join = (invite: ReturnType<P2pSession["createInvite"]>, id = "g") =>
+  const join = (
+    invite: ReturnType<P2pSession["createInvite"]>,
+    id = "g",
+    limits?: Parameters<typeof joinWithRules>[2],
+  ) =>
     joinWithRules(
       {
         invite,
@@ -114,6 +119,7 @@ function counterPair(
         onEvent: { onPeerAction: (a) => peerActions.guest.push(a) },
       },
       counterRules(),
+      limits,
     );
   return { host, join, peerActions, errors };
 }
@@ -188,6 +194,32 @@ describe("RV-F1: a non-chess plug-in works through join and action", () => {
     host.close();
     guest.close();
   });
+  it("a non-chess plug-in reconnects: the value is kept and play goes on", async () => {
+    const hub = new MemorySignallingHub();
+    const { host, join } = counterPair(hub, "ctr6");
+    const guest = join(host.createInvite(), "g", { reconnectRetryMs: 50 });
+    await waitFor(() => host.status === "connected" && guest.status === "connected");
+    host.sendAction({ add: 2 });
+    await waitFor(() => guest.getFen() === "2");
+    guest.sendAction({ add: 3 });
+    await waitFor(() => host.getFen() === "5" && guest.getFen() === "5");
+
+    asTestSession(guest).killPeerChannelForTests(); // the guest drops and comes back
+    expect(guest.status).toBe("reconnecting");
+    await waitFor(() => guest.status === "connected");
+    expect(guest.getFen()).toBe("5");
+    expect(guest.getMoves()).toEqual(["+2", "+3"]);
+    expect(host.getFen()).toBe("5");
+
+    guest.sendAction({ add: 1 });
+    await waitFor(() => host.getFen() === "6" && guest.getFen() === "6");
+    host.sendAction({ add: -2 });
+    await waitFor(() => host.getFen() === "4" && guest.getFen() === "4");
+    expect(guest.getMoves()).toEqual(["+2", "+3", "+1", "-2"]);
+    host.close();
+    guest.close();
+  });
+
   it("sendMove is refused when the plug-in has no moves", async () => {
     const hub = new MemorySignallingHub();
     const { host } = counterPair(hub, "ctr4");
@@ -322,12 +354,50 @@ describe("chess plug-in", () => {
     expect(r.parse(null)).toBeNull();
   });
 
+  it("echoes an accepted move with squares and ply", () => {
+    const r = createChessRules();
+    expect(r.apply({ san: "e4" }, 0)).toMatchObject({
+      ok: true,
+      echo: { san: "e4", from: "e2", to: "e4", ply: 1 },
+    });
+    expect(r.apply({ from: "e7", to: "e5" }, 1)).toMatchObject({
+      ok: true,
+      echo: { san: "e5", from: "e7", to: "e5", ply: 2 },
+      event: { type: "move", san: "e5", detail: { from: "e7", to: "e5", ply: 2 } },
+    });
+  });
+
   it("applies an echoed move on a guest and ignores garbage", () => {
     const r = createChessRules();
-    expect(r.applyEcho({ san: "e4" })).toMatchObject({ kind: "applied" });
+    expect(r.applyEcho({ san: "e4", from: "e2", to: "e4", ply: 1 })).toEqual({
+      kind: "applied",
+      event: { type: "move", san: "e4", detail: { from: "e2", to: "e4", ply: 1 } },
+    });
     expect(r.history()).toEqual(["e4"]);
     expect(r.applyEcho({ nope: 1 })).toEqual({ kind: "ignored" });
-    expect(() => r.applyEcho({ san: "e4" })).toThrow(P2pError); // black to move
+    expect(r.applyEcho({ san: "e5" })).toEqual({ kind: "ignored" }); // old format: no ply
+    expect(r.applyEcho(null)).toEqual({ kind: "ignored" });
+    expect(() => r.applyEcho({ san: "e4", from: "e2", to: "e4", ply: 2 })).toThrow(P2pError); // black to move
+    expect(r.history()).toEqual(["e4"]);
+  });
+
+  it("an echo that repeats a move is ignored, one that skips ahead is a gap", () => {
+    const r = createChessRules();
+    r.applyEcho({ san: "e4", from: "e2", to: "e4", ply: 1 });
+    expect(r.applyEcho({ san: "e4", from: "e2", to: "e4", ply: 1 })).toEqual({ kind: "ignored" });
+    expect(r.applyEcho({ san: "Nf3", from: "g1", to: "f3", ply: 5 })).toEqual({ kind: "gap" });
+    expect(r.history()).toEqual(["e4"]);
+    expect(r.applyEcho({ san: "e5", from: "e7", to: "e5", ply: 2 })).toMatchObject({
+      kind: "applied",
+    });
+  });
+
+  it("the event shows the engine's squares, not the echo's", () => {
+    const r = createChessRules();
+    expect(r.applyEcho({ san: "e4", from: "a2", to: "a4", ply: 1 })).toMatchObject({
+      kind: "applied",
+      event: { detail: { from: "e2", to: "e4", ply: 1 } },
+    });
   });
 
   it("snapshot and load round trip", () => {
@@ -343,7 +413,20 @@ describe("chess plug-in", () => {
   it("turns sendMove input into an action", () => {
     const r = createChessRules();
     expect(r.fromMoveInput?.("Nf3")).toEqual({ san: "Nf3" });
+    expect(r.fromMoveInput?.({ from: "g1", to: "f3" })).toEqual({ from: "g1", to: "f3" });
+    expect(r.fromMoveInput?.({ from: "a7", to: "a8", promotion: "q" })).toEqual({
+      from: "a7",
+      to: "a8",
+      promotion: "q",
+    });
     expect(r.toWire({ san: "Nf3" })).toEqual({ san: "Nf3" });
+  });
+
+  it("refuses sendMove input of the wrong shape", () => {
+    const r = createChessRules();
+    for (const bad of [{ from: "e9", to: "e4" }, { from: "a7", to: "a8", promotion: "k" }, 5, null, {}, []]) {
+      expect(() => r.fromMoveInput?.(bad)).toThrow(P2pError);
+    }
   });
 });
 

@@ -7,12 +7,21 @@ import {
   encodeEnvelope,
   parseHelloPayload,
   parseJoinRequestBody,
+  parseMoveReject,
+  parseReconnectBody,
+  parseSyncState,
+  parseWelcomePayload,
   randomHex,
   sanitizeDisplayName,
   type P2pEnvelope,
 } from "./messages.js";
 import type { P2pRules, P2pRulesEvent } from "./rules.js";
-import { SeatTable, computeHostStatus, type SeatGuest } from "./seats.js";
+import {
+  SeatTable,
+  computeHostSignallingNeeded,
+  computeHostStatus,
+  type SeatGuest,
+} from "./seats.js";
 import type { P2pSignalMessage, P2pSignalling } from "./signalling.js";
 import {
   createTransport,
@@ -24,6 +33,7 @@ import type {
   JoinP2pSessionOptions,
   P2pInvite,
   P2pMode,
+  P2pMoveSquares,
   P2pPlayer,
   P2pRole,
   P2pSession,
@@ -54,6 +64,11 @@ function checkHostIds(opts: CreateP2pHostOptions): void {
   check("packId", opts.packId, 256, true);
   check("peerId", opts.peerId, 256, false);
   check("sessionId", opts.sessionId, 128, false);
+}
+
+/** Why a move was refused, as short text for the app (never longer than 200). */
+function rejectReason(err: unknown): string {
+  return (err instanceof Error ? err.message : "Illegal move").slice(0, 200);
 }
 
 /** The error for a join-reject reason. The message is fixed text, never the host's.
@@ -110,6 +125,32 @@ type Reservation = {
   helloPromise: Promise<{ displayName: string }>;
   resolveHello: (h: { displayName: string }) => void;
   rejectHello: (e: Error) => void;
+};
+
+/**
+ * A reconnect attempt: a returning guest's new connection, waiting for its hello.
+ * The old link, if any, stays in place until the hello arrives.
+ */
+type Attempt = {
+  seat: number;
+  guest: { guestId: string };
+  requestId: string;
+  transport: P2pTransport;
+  timer: ReturnType<typeof setTimeout>;
+  phase: "awaiting-hello" | "linked";
+  buffered: string[];
+  helloSeen: boolean;
+  helloPromise: Promise<{ displayName: string }>;
+  resolveHello: (h: { displayName: string }) => void;
+  rejectHello: (e: Error) => void;
+};
+
+/** A guest's reconnect episode: one drop, until the welcome or the limit. */
+type Episode = {
+  requestId: string;
+  limitTimer: ReturnType<typeof setTimeout> | null;
+  interval: ReturnType<typeof setInterval> | null;
+  welcomeTimer: ReturnType<typeof setTimeout> | null;
 };
 
 /** Remembered request ids are capped so a long match cannot grow them forever. */
@@ -172,6 +213,16 @@ export class P2pSessionImpl implements P2pSession {
   private welcomed = false;
   private helloSentOn: P2pTransport | null = null;
   private lastHint: boolean | null = null;
+  /** Guest: pings sent since the host last said anything. */
+  private guestMissedPongs = 0;
+  /** Host: hold timers, by seat. */
+  private holdTimers = new Map<number, ReturnType<typeof setTimeout>>();
+  /** Host: reconnect attempts waiting for a hello, by seat. At most one per seat. */
+  private pendingAttempts = new Map<number, Attempt>();
+  /** Guest: the rejoin token the host gave us. */
+  private token: string | null = null;
+  /** Guest: set while we are trying to get back in. */
+  private episode: Episode | null = null;
   /** Guest: host peer id */
   private hostPeerId: string | null = null;
   private guestTransport: P2pTransport | null = null;
@@ -235,10 +286,27 @@ export class P2pSessionImpl implements P2pSession {
       this.fingerprint = inv.fingerprint;
       this.playersInternal = [{ peerId: this.peerId, displayName: this.displayName }];
       this.requestId = randomHex(8);
-      this.setStatus("connecting");
-      this.unsubSignal = this.signalling.onSignal((m) => this.onGuestSignal(m));
-      this.armGuestTransport();
-      void this.guestStart(inv);
+      const rejoin = (opts as JoinP2pSessionOptions).rejoinToken;
+      if (rejoin !== undefined) {
+        // The app reloaded: no ticket, only the token. Go straight to reconnecting.
+        if (typeof rejoin !== "string" || !/^[0-9a-f]{32}$/.test(rejoin)) {
+          throw new P2pError("protocol", "rejoinToken must be 32 hex characters");
+        }
+        this.token = rejoin;
+        this.welcomed = true;
+        this.setStatus("reconnecting");
+        this.unsubSignal = this.signalling.onSignal((m) => this.onGuestSignal(m));
+        if (this.rules.requiresV2 && (inv.v === undefined || inv.v < P2P_PROTOCOL_VERSION)) {
+          this.fail(new P2pError("version-mismatch", "The host runs an older version of this game"));
+        } else {
+          this.startReconnect();
+        }
+      } else {
+        this.setStatus("connecting");
+        this.unsubSignal = this.signalling.onSignal((m) => this.onGuestSignal(m));
+        this.armGuestTransport();
+        void this.guestStart(inv);
+      }
     }
   }
 
@@ -289,18 +357,25 @@ export class P2pSessionImpl implements P2pSession {
     return invite;
   }
 
-  sendMove(san: string): void {
+  sendMove(move: string | P2pMoveSquares): void {
     if (this.rules.wireType !== "move" || !this.rules.fromMoveInput) {
       throw new P2pError("protocol", "sendMove is for chess; use sendAction");
     }
     if (this.status !== "connected" && this.status !== "paused") {
       throw new P2pError("not-connected", "Not connected");
     }
-    const action = this.rules.fromMoveInput(san);
     if (this.role === "host") {
-      this.hostApplyAndRelay(this.peerId, action);
+      try {
+        this.hostApplyAndRelay(this.peerId, this.rules.fromMoveInput(move));
+      } catch (err) {
+        // Tell the app, so it can put its board back, then fail the call.
+        this.events.onMoveRejected?.(rejectReason(err), this.rules.snapshot());
+        throw err;
+      }
       return;
     }
+    // A guest cannot judge a move, only its shape. The host decides the rest.
+    const action = this.rules.fromMoveInput(move);
     this.sendToHost({
       type: "move",
       sessionId: this.sessionId,
@@ -310,7 +385,6 @@ export class P2pSessionImpl implements P2pSession {
       payload: this.rules.toWire(action),
     });
   }
-
   sendAction(action: unknown): void {
     if (this.status !== "connected" && this.status !== "paused") {
       throw new P2pError("not-connected", "Not connected");
@@ -404,8 +478,8 @@ export class P2pSessionImpl implements P2pSession {
   /** Test helper: drop a peer's data channel. */
   killPeerChannelForTests(peerId?: string): void {
     if (this.role === "guest") {
+      // The transport reports "closed"; the session turns that into reconnecting.
       this.guestTransport?.killForTests();
-      this.setStatus("paused");
       return;
     }
     const id = peerId ?? [...this.links.keys()][0];
@@ -433,6 +507,8 @@ export class P2pSessionImpl implements P2pSession {
       matchEnded: this.matchEnded,
     });
     if (next !== this.status) this.setStatus(next);
+    // The hint can change while the status does not (a group guest drops).
+    this.refreshHint();
   }
 
   private teardown(): void {
@@ -443,6 +519,17 @@ export class P2pSessionImpl implements P2pSession {
     }
     this.unsubSignal?.();
     this.unsubSignal = null;
+    for (const timer of this.holdTimers.values()) clearTimeout(timer);
+    this.holdTimers.clear();
+    for (const attempt of this.pendingAttempts.values()) {
+      clearTimeout(attempt.timer);
+      try {
+        attempt.transport.close();
+      } catch {
+        /* ignore */
+      }
+    }
+    this.pendingAttempts.clear();
     for (const res of this.reservations.values()) {
       clearTimeout(res.timer);
       res.transport.close();
@@ -460,6 +547,8 @@ export class P2pSessionImpl implements P2pSession {
       if (this.closed) return;
       for (const [id, link] of this.links) {
         if (!link.alive) continue;
+        const seat = this.seatTable.seat(link.seat);
+        if (seat.state !== "taken" || seat.link === "held") continue;
         try {
           this.sendRaw(link.transport, {
             type: "ping",
@@ -475,10 +564,16 @@ export class P2pSessionImpl implements P2pSession {
         // so a link whose sends always fail is dropped like a silent one.
         link.missedPings += 1;
         if (link.missedPings > this.limits.missLimit) {
-          this.dropPeer(id, "timeout");
+          this.linkLost(id);
         }
       }
-      if (this.role === "guest" && this.guestTransport?.state === "connected") {
+      if (
+        this.role === "guest" &&
+        this.welcomed &&
+        !this.failed &&
+        !this.episode &&
+        this.guestTransport
+      ) {
         try {
           this.sendRaw(this.guestTransport, {
             type: "ping",
@@ -488,15 +583,78 @@ export class P2pSessionImpl implements P2pSession {
             fromPeerId: this.peerId,
           });
         } catch {
-          /* ignore */
+          /* counted as a miss, below */
+        }
+        this.guestMissedPongs += 1;
+        if (this.guestMissedPongs > this.limits.missLimit) {
+          this.guestLinkLost();
         }
       }
     }, this.limits.pingMs);
   }
 
+  /**
+   * Host: a guest's link is gone (closed, failed, or too many missed pings).
+   * The seat is held for that guest for `holdMs`; nobody else gets it. Old card
+   * guests cannot rejoin, so they are released at once.
+   */
+  private linkLost(peerId: string): void {
+    const link = this.links.get(peerId);
+    if (!link || this.closed) return;
+    const seat = this.seatTable.seat(link.seat);
+    if (seat.state !== "taken" || seat.link === "held") return;
+    if (seat.legacy || seat.token === null) {
+      this.dropPeer(peerId, "closed");
+      return;
+    }
+    link.alive = false;
+    this.seatTable.setLink(link.seat, "held", Date.now() + this.limits.holdMs);
+    this.holdTimers.set(
+      link.seat,
+      setTimeout(() => this.expireHold(link.seat, peerId), this.limits.holdMs),
+    );
+    try {
+      link.transport.close();
+    } catch {
+      /* ignore */
+    }
+    this.refreshStatus();
+  }
+
+  /** The hold ran out and the guest did not come back: the seat is free. */
+  private expireHold(seatNo: number, peerId: string): void {
+    this.holdTimers.delete(seatNo);
+    if (this.closed) return;
+    const seat = this.seatTable.seat(seatNo);
+    if (seat.state !== "taken" || seat.link !== "held" || seat.guestId !== peerId) return;
+    this.dropPeer(peerId, "hold-expired");
+  }
+
+  /**
+   * Host: end the reconnect attempt waiting on a seat, if there is one. Hold
+   * expiry and a bye call this before the seat is released, so a late hello
+   * cannot take it back.
+   */
+  private cancelPendingAttempt(seat: number): void {
+    const attempt = this.pendingAttempts.get(seat);
+    if (!attempt) return;
+    clearTimeout(attempt.timer);
+    this.pendingAttempts.delete(seat);
+    try {
+      attempt.transport.close();
+    } catch {
+      /* ignore */
+    }
+  }
+
+  /** Release a guest's seat now: bye, expired hold, or a guest that cannot rejoin. */
   private dropPeer(peerId: string, reason: string): void {
     const link = this.links.get(peerId);
     if (!link) return;
+    const timer = this.holdTimers.get(link.seat);
+    if (timer) clearTimeout(timer);
+    this.holdTimers.delete(link.seat);
+    this.cancelPendingAttempt(link.seat);
     this.links.delete(peerId);
     link.alive = false;
     try {
@@ -517,9 +675,14 @@ export class P2pSessionImpl implements P2pSession {
     this.promoteQueued();
     void reason;
   }
-
+  /** Guest: the first transport, armed before the join-request goes out. */
   private armGuestTransport(): void {
     if (this.guestTransport || !this.hostPeerId) return;
+    this.makeGuestTransport(this.requestId);
+  }
+
+  /** Guest: make a transport that waits for the host's offer for this request. */
+  private makeGuestTransport(requestId: string): P2pTransport {
     const transport = createTransport({
       localPeerId: this.peerId,
       sessionId: this.sessionId,
@@ -537,31 +700,144 @@ export class P2pSessionImpl implements P2pSession {
     transport.onMessage((raw) => {
       if (transport === this.guestTransport) this.onGuestChannelMessage(raw);
     });
-    transport.onState((st) => {
-      if (this.failed || this.closed || transport !== this.guestTransport) return;
-      if (st === "connected") {
+    transport.onState((st) => this.onGuestTransportState(transport, st));
+    transport.armGuest(this.hostPeerId!, { requestId });
+    return transport;
+  }
+
+  private onGuestTransportState(transport: P2pTransport, st: P2pTransportState): void {
+    if (this.failed || this.closed || transport !== this.guestTransport) return;
+    if (st === "connected") {
+      if (this.episode) {
+        this.onEpisodeChannelOpen(transport);
+      } else if (!this.welcomed) {
         // The channel is open: say hello first. The host takes the seat only
         // after it has seen this.
         this.sendHello(transport);
-        return;
+      } else if (this.status === "reconnecting") {
+        // WebRTC recovered from "disconnected" inside its grace period.
+        this.setStatus("connected");
       }
-      if (st === "closed" || st === "failed") {
-        if (!this.welcomed) {
-          this.fail(new P2pError("direct-connect-failed", "could not connect directly"));
-          return;
-        }
-        // A seated guest lost its link. Reconnecting is added in a later task.
-        this.setStatus(st === "failed" ? "error" : "paused");
-        if (st === "failed") {
-          this.events.onError?.(
-            new P2pError("direct-connect-failed", "could not connect directly"),
-          );
-        } else {
-          this.events.onPeerLeft?.();
-        }
+      return;
+    }
+    if (st === "disconnected") {
+      if (this.welcomed && !this.episode && this.status === "connected") {
+        this.setStatus("reconnecting");
       }
-    });
-    transport.armGuest(this.hostPeerId, { requestId: this.requestId });
+      return;
+    }
+    if (st === "closed" || st === "failed") {
+      if (this.episode) this.episodeReset();
+      else if (!this.welcomed) {
+        this.fail(new P2pError("direct-connect-failed", "could not connect directly"));
+      } else {
+        this.guestLinkLost();
+      }
+    }
+  }
+
+  /** Guest: the link to the host is gone (closed, failed, or too many missed pings). */
+  private guestLinkLost(): void {
+    if (this.failed || this.closed || !this.welcomed || this.episode) return;
+    const transport = this.guestTransport;
+    this.guestTransport = null;
+    this.guestMissedPongs = 0;
+    try {
+      transport?.close();
+    } catch {
+      /* ignore */
+    }
+    if (!this.token) {
+      // An old host gave no token: there is nothing to rejoin with.
+      this.setStatus("paused");
+      this.events.onPeerLeft?.();
+      return;
+    }
+    this.startReconnect();
+  }
+
+  /**
+   * Guest: start trying to get back in. One episode has one 120 s limit and
+   * sends `reconnect` at once and every 3 s. Its request id changes only if a
+   * connection opens and no welcome follows.
+   */
+  private startReconnect(): void {
+    if (this.episode || this.failed || this.closed || !this.token || !this.hostPeerId) return;
+    if (this.status !== "reconnecting") this.setStatus("reconnecting");
+    const ep: Episode = {
+      requestId: randomHex(8),
+      limitTimer: setTimeout(() => {
+        ep.limitTimer = null;
+        this.fail(new P2pError("host-unavailable", "The host did not come back"));
+      }, this.limits.guestReconnectLimitMs),
+      interval: setInterval(() => this.sendReconnect(), this.limits.reconnectRetryMs),
+      welcomeTimer: null,
+    };
+    this.episode = ep;
+    this.makeGuestTransport(ep.requestId);
+    this.sendReconnect();
+  }
+
+  private sendReconnect(): void {
+    const ep = this.episode;
+    if (!ep || !this.token || !this.hostPeerId) return;
+    try {
+      const sent = this.signalling.sendSignal({
+        kind: "reconnect",
+        sessionId: this.sessionId,
+        fromPeerId: this.peerId,
+        toPeerId: this.hostPeerId,
+        body: { token: this.token, requestId: ep.requestId },
+      });
+      void Promise.resolve(sent).catch(() => undefined);
+    } catch {
+      /* the next retry will try again */
+    }
+  }
+
+  /** The channel opened: say hello, and give the welcome a few seconds to follow. */
+  private onEpisodeChannelOpen(transport: P2pTransport): void {
+    const ep = this.episode;
+    if (!ep) return;
+    // The host numbers from its own counter, which may have restarted.
+    this.seqIn.clear();
+    this.sendHello(transport);
+    if (ep.welcomeTimer) clearTimeout(ep.welcomeTimer);
+    ep.welcomeTimer = setTimeout(() => {
+      ep.welcomeTimer = null;
+      if (transport === this.guestTransport) this.episodeReset();
+    }, this.limits.welcomeWaitMs);
+  }
+
+  /**
+   * The welcome did not come (or the connection closed before it). The host
+   * may already have swapped the link and now ignores this request id, and a
+   * connected guest transport ignores new offers. So: close it, make a new
+   * request id, arm a new transport, and carry on. The 120 s limit stays.
+   */
+  private episodeReset(): void {
+    const ep = this.episode;
+    if (!ep || this.failed || this.closed) return;
+    if (ep.welcomeTimer) clearTimeout(ep.welcomeTimer);
+    ep.welcomeTimer = null;
+    const old = this.guestTransport;
+    this.guestTransport = null;
+    try {
+      old?.close();
+    } catch {
+      /* ignore */
+    }
+    ep.requestId = randomHex(8);
+    this.makeGuestTransport(ep.requestId);
+    this.sendReconnect();
+  }
+
+  /** The welcome arrived: we are back. */
+  private completeEpisode(): void {
+    this.clearGuestTimers(); // also ends the episode
+    this.guestMissedPongs = 0;
+    this.setStatus("connected");
+    this.startPingLoop();
   }
 
   private sendHello(transport: P2pTransport): void {
@@ -606,6 +882,13 @@ export class P2pSessionImpl implements P2pSession {
     if (this.welcomeTimer) clearTimeout(this.welcomeTimer);
     this.waitTimer = null;
     this.welcomeTimer = null;
+    const ep = this.episode;
+    if (ep) {
+      if (ep.limitTimer) clearTimeout(ep.limitTimer);
+      if (ep.interval) clearInterval(ep.interval);
+      if (ep.welcomeTimer) clearTimeout(ep.welcomeTimer);
+    }
+    this.episode = null;
   }
 
   private armWaitTimer(ms: number): void {
@@ -616,13 +899,14 @@ export class P2pSessionImpl implements P2pSession {
     }, ms);
   }
 
-  /** Guest: should the app keep listening for signals? */
+  /** Should the app keep listening for signals? Fired at the start, then on change. */
   private refreshHint(): void {
-    if (this.role !== "guest") return;
     const needed =
-      !this.failed &&
-      !this.closed &&
-      (this.status === "connecting" || this.status === "reconnecting");
+      this.role === "host"
+        ? computeHostSignallingNeeded(this.seatTable.all(), this.closed)
+        : !this.failed &&
+          !this.closed &&
+          (this.status === "connecting" || this.status === "reconnecting");
     if (needed !== this.lastHint) {
       this.lastHint = needed;
       this.events.onSignallingNeeded?.(needed);
@@ -668,13 +952,31 @@ export class P2pSessionImpl implements P2pSession {
       } catch {
         this.events.onError?.(new P2pError("protocol", "Could not handle a join request"));
       }
+    } else if (msg.kind === "reconnect") {
+      try {
+        this.handleReconnect(msg);
+      } catch {
+        this.events.onError?.(new P2pError("protocol", "Could not handle a reconnect"));
+      }
     }
   }
 
   private onGuestSignal(msg: P2pSignalMessage): void {
-    if (this.failed || this.closed || this.welcomed) return;
+    if (this.failed || this.closed) return;
     if (msg.sessionId !== this.sessionId) return;
     if (msg.fromPeerId !== this.hostPeerId) return;
+    const ep = this.episode;
+    if (ep) {
+      // While getting back in, the only reply that counts is a refusal of the
+      // current request: the host does not know our token.
+      if (msg.kind !== "join-reject") return;
+      const refusal = msg.body as { requestId?: unknown; reason?: unknown } | null;
+      if (typeof refusal !== "object" || refusal === null) return;
+      if (refusal.requestId !== ep.requestId) return;
+      this.fail(rejectError(refusal.reason));
+      return;
+    }
+    if (this.welcomed) return;
     if (msg.kind !== "join-ok" && msg.kind !== "join-queued" && msg.kind !== "join-reject") {
       return;
     }
@@ -706,6 +1008,7 @@ export class P2pSessionImpl implements P2pSession {
       this.fail(rejectError(body.reason));
     }
   }
+
   /**
    * Host: decide what to do with a join request. Everything up to the seat
    * decision runs synchronously, so two requests in the same tick cannot both
@@ -811,20 +1114,7 @@ export class P2pSessionImpl implements P2pSession {
    */
   private startReservation(seat: number, guest: SeatGuest): void {
     this.matchEnded = false;
-    const transport = createTransport({
-      localPeerId: this.peerId,
-      sessionId: this.sessionId,
-      signalling: this.signalling,
-      iceServers: this.iceServers,
-      getIceServers: this.getIceServers,
-      iceTransportPolicy: this.iceTransportPolicy,
-      disconnectGraceMs: this.limits.disconnectGraceMs,
-      offerResendMs: this.limits.offerResendMs,
-      connectTimeoutMs: this.limits.connectTimeoutMs,
-      kind: this.transportKind,
-      memoryHubId: this.memoryHubId,
-      legacyIds: guest.legacy === true,
-    });
+    const transport = this.newHostTransport(guest.legacy === true);
     let resolveHello!: (h: { displayName: string }) => void;
     let rejectHello!: (e: Error) => void;
     const helloPromise = new Promise<{ displayName: string }>((resolve, reject) => {
@@ -889,7 +1179,7 @@ export class P2pSessionImpl implements P2pSession {
   }
 
   /** While awaiting the hello, only a valid hello from the reserved guest counts. */
-  private onAwaitingHello(res: Reservation, raw: string): void {
+  private onAwaitingHello(res: Reservation | Attempt, raw: string): void {
     if (res.helloSeen) {
       if (res.buffered.length < 16) res.buffered.push(raw);
       return;
@@ -1005,6 +1295,205 @@ export class P2pSessionImpl implements P2pSession {
     this.promoteQueued();
   }
 
+  /** Host: a transport for one guest's connection, with the session's ICE settings. */
+  private newHostTransport(legacy: boolean): P2pTransport {
+    return createTransport({
+      localPeerId: this.peerId,
+      sessionId: this.sessionId,
+      signalling: this.signalling,
+      iceServers: this.iceServers,
+      getIceServers: this.getIceServers,
+      iceTransportPolicy: this.iceTransportPolicy,
+      disconnectGraceMs: this.limits.disconnectGraceMs,
+      offerResendMs: this.limits.offerResendMs,
+      connectTimeoutMs: this.limits.connectTimeoutMs,
+      kind: this.transportKind,
+      memoryHubId: this.memoryHubId,
+      legacyIds: legacy,
+    });
+  }
+
+  /**
+   * Host: a guest asks to be let back in, with its rejoin token. The token is
+   * the identity, so it works whether or not the host has noticed the drop.
+   * A valid token is never answered with a join-reject.
+   */
+  private handleReconnect(msg: P2pSignalMessage): void {
+    const guestId = msg.fromPeerId;
+    if (typeof guestId !== "string" || guestId.length < 1 || guestId.length > 256) return;
+    const body = parseReconnectBody(msg.body);
+    if (!body) return;
+    // A request that already produced a link is a replay.
+    if (this.linkedRequestIds.has(body.requestId)) return;
+    const seatNo = this.seatTable.findByToken(body.token);
+    if (seatNo === null) {
+      // Not our token. Say so, and change nothing.
+      void this.sendReply("join-reject", guestId, { reason: "invite-rejected" }, body.requestId);
+      return;
+    }
+    const running = this.pendingAttempts.get(seatNo);
+    if (running && running.requestId === body.requestId) return; // a repeat
+    // A newer request replaces the attempt that is still running.
+    if (running) this.cancelPendingAttempt(seatNo);
+    this.startReconnectAttempt(seatNo, guestId, body.requestId);
+  }
+
+  private startReconnectAttempt(seatNo: number, guestId: string, requestId: string): void {
+    const transport = this.newHostTransport(false);
+    let resolveHello!: (h: { displayName: string }) => void;
+    let rejectHello!: (e: Error) => void;
+    const helloPromise = new Promise<{ displayName: string }>((resolve, reject) => {
+      resolveHello = resolve;
+      rejectHello = reject;
+    });
+    helloPromise.catch(() => undefined);
+    const attempt: Attempt = {
+      seat: seatNo,
+      guest: { guestId },
+      requestId,
+      transport,
+      timer: setTimeout(() => this.failAttempt(attempt), this.limits.reconnectAttemptMs),
+      phase: "awaiting-hello",
+      buffered: [],
+      helloSeen: false,
+      helloPromise,
+      resolveHello,
+      rejectHello,
+    };
+    transport.onMessage((raw) => {
+      if (attempt.phase === "awaiting-hello") this.onAwaitingHello(attempt, raw);
+      else this.onHostChannelMessage(attempt.guest.guestId, raw, transport);
+    });
+    transport.onState((st) => {
+      if (attempt.phase === "awaiting-hello") {
+        if (st === "closed" || st === "failed") {
+          attempt.rejectHello(new P2pError("direct-connect-failed", "could not connect directly"));
+        }
+        return;
+      }
+      if (this.links.get(attempt.guest.guestId)?.transport === transport) {
+        this.onLinkState(attempt.guest.guestId, st);
+      }
+    });
+    this.pendingAttempts.set(seatNo, attempt);
+    void this.runAttempt(attempt);
+  }
+
+  private async runAttempt(attempt: Attempt): Promise<void> {
+    try {
+      await attempt.transport.connectAsHost(attempt.guest.guestId, {
+        attemptId: this.nextAttemptId(),
+        requestId: attempt.requestId,
+      });
+      const hello = await attempt.helloPromise;
+      this.swapLink(attempt, hello);
+    } catch {
+      this.failAttempt(attempt);
+    }
+  }
+
+  /** An attempt that did not finish: nothing changes but the attempt itself. */
+  private failAttempt(attempt: Attempt): void {
+    if (this.pendingAttempts.get(attempt.seat) !== attempt) return;
+    clearTimeout(attempt.timer);
+    this.pendingAttempts.delete(attempt.seat);
+    try {
+      attempt.transport.close();
+    } catch {
+      /* ignore */
+    }
+  }
+
+  /**
+   * The returning guest's hello arrived on the new connection: this is the
+   * moment it replaces the old one. The seat keeps its owner's token and name,
+   * the peer id may change, and the guest gets the full state.
+   */
+  private swapLink(attempt: Attempt, _hello: { displayName: string }): void {
+    const seatNo = attempt.seat;
+    // The attempt may be over: the hold expired, a bye arrived, or a newer
+    // request replaced it. Then this late hello must not touch the seat.
+    if (this.closed || this.pendingAttempts.get(seatNo) !== attempt) {
+      try {
+        attempt.transport.close();
+      } catch {
+        /* ignore */
+      }
+      return;
+    }
+    const seat = this.seatTable.seat(seatNo);
+    if (seat.state !== "taken" || seat.token === null) {
+      this.failAttempt(attempt);
+      return;
+    }
+    const oldId = seat.guestId;
+    const newId = attempt.guest.guestId;
+    const players = this.playersInternal.map((p) =>
+      p.peerId === oldId ? { peerId: newId, displayName: p.displayName } : p,
+    );
+    // Tell the guest first: if the new channel cannot carry the welcome, the
+    // old link and the seat stay exactly as they were.
+    try {
+      this.sendRaw(attempt.transport, {
+        type: "welcome",
+        sessionId: this.sessionId,
+        seq: this.seqOut.issue(),
+        gameId: this.gameId,
+        fromPeerId: this.peerId,
+        payload: {
+          players,
+          seat: seatNo,
+          state: this.rules.snapshot(),
+          rejoinToken: seat.token,
+          v: P2P_PROTOCOL_VERSION,
+          gameStarted: this.gameStarted,
+        },
+      });
+    } catch {
+      this.failAttempt(attempt);
+      return;
+    }
+
+    clearTimeout(attempt.timer);
+    this.pendingAttempts.delete(seatNo);
+    const hold = this.holdTimers.get(seatNo);
+    if (hold) clearTimeout(hold);
+    this.holdTimers.delete(seatNo);
+    const oldLink = this.links.get(oldId);
+    this.links.delete(oldId);
+    if (oldLink) {
+      oldLink.alive = false;
+      try {
+        oldLink.transport.close();
+      } catch {
+        /* ignore */
+      }
+    }
+    // The returning guest may number from 1 again.
+    this.seqIn.reset(oldId);
+    this.seqIn.reset(newId);
+    if (newId !== oldId) this.seatTable.rebind(seatNo, newId);
+    this.playersInternal = players;
+    this.links.set(newId, {
+      peerId: newId,
+      displayName: seat.displayName,
+      transport: attempt.transport,
+      seat: seatNo,
+      missedPings: 0,
+      alive: true,
+    });
+    this.seatTable.setLink(seatNo, "up", null);
+    attempt.phase = "linked";
+    this.linkedRequestIds.add(attempt.requestId);
+    if (this.linkedRequestIds.size > MAX_LINKED_REQUEST_IDS) {
+      this.linkedRequestIds.delete(this.linkedRequestIds.values().next().value as string);
+    }
+    for (const raw of attempt.buffered.splice(0)) {
+      this.onHostChannelMessage(newId, raw, attempt.transport);
+    }
+    this.refreshStatus();
+  }
+
   /** Give open seats to queued guests, oldest first. */
   private promoteQueued(): void {
     if (this.closed) return;
@@ -1031,32 +1520,82 @@ export class P2pSessionImpl implements P2pSession {
     }
   }
   private onLinkState(peerId: string, st: P2pTransportState): void {
-    if (st === "closed" || st === "failed") {
-      this.dropPeer(peerId, st);
+    const link = this.links.get(peerId);
+    if (!link || this.closed) return;
+    const seat = this.seatTable.seat(link.seat);
+    if (seat.state !== "taken") return;
+    if (st === "disconnected") {
+      // WebRTC may recover: the seat is not at risk yet, but the app should know.
+      if (seat.link === "up") {
+        this.seatTable.setLink(link.seat, "degraded", null);
+        this.refreshStatus();
+      }
+    } else if (st === "connected") {
+      if (seat.link === "degraded") {
+        this.seatTable.setLink(link.seat, "up", null);
+        this.refreshStatus();
+      }
+    } else if (st === "closed" || st === "failed") {
+      this.linkLost(peerId);
+    }
+  }
+  /** Run a handler for a message from another device. It must never throw out. */
+  private guarded(fn: () => void): void {
+    try {
+      fn();
+    } catch (err) {
+      this.reportError(err);
+    }
+  }
+
+  private reportError(err: unknown): void {
+    const e = err instanceof Error ? err : new P2pError("protocol", "Could not handle a message");
+    try {
+      this.events.onError?.(e);
+    } catch {
+      /* the app's own handler failed: nothing more to do */
+    }
+  }
+
+  /** Send, and ignore a link that is going away. */
+  private trySendRaw(transport: P2pTransport, env: P2pEnvelope): void {
+    try {
+      this.sendRaw(transport, env);
+    } catch {
+      /* the link is closing: the ping loop and the transport state deal with it */
     }
   }
 
   private onHostChannelMessage(fromPeerId: string, raw: string, transport: P2pTransport): void {
-    const current = this.links.get(fromPeerId);
-    if (!current || current.transport !== transport) return;
+    this.guarded(() => this.handleHostChannelMessage(fromPeerId, raw, transport));
+  }
+
+  private handleHostChannelMessage(
+    fromPeerId: string,
+    raw: string,
+    transport: P2pTransport,
+  ): void {
+    const link = this.links.get(fromPeerId);
+    if (!link || link.transport !== transport) return;
     let env: P2pEnvelope;
     try {
       env = decodeEnvelope(raw);
     } catch (err) {
-      this.events.onError?.(err instanceof Error ? err : new Error(String(err)));
+      this.reportError(err);
       return;
     }
-    if (env.sessionId !== this.sessionId) return;
+    if (env.sessionId !== this.sessionId || env.gameId !== this.gameId) return;
+    // A guest speaks only for itself.
+    if (env.fromPeerId !== fromPeerId) return;
     if (env.type !== "ping" && env.type !== "pong" && env.type !== "ack") {
       if (!this.seqIn.accept(fromPeerId, env.seq)) return;
     }
-    const link = this.links.get(fromPeerId);
-    if (link && env.type === "pong") {
+    if (env.type === "pong") {
       link.missedPings = 0;
       return;
     }
     if (env.type === "ping") {
-      this.sendRaw(this.links.get(fromPeerId)!.transport, {
+      this.trySendRaw(transport, {
         type: "pong",
         sessionId: this.sessionId,
         seq: this.seqOut.issue(),
@@ -1067,39 +1606,35 @@ export class P2pSessionImpl implements P2pSession {
     }
     if (env.type === this.rules.wireType) {
       const parsed = this.rules.parse(env.payload);
-      if (!parsed) return;
+      if (!parsed) {
+        // Not a move at all: tell the sender, so its board can recover.
+        if (this.rules.wireType === "move") this.rejectMove(link, "Invalid move");
+        return;
+      }
       try {
         this.hostApplyAndRelay(fromPeerId, parsed.action);
       } catch (err) {
         if (this.rules.wireType === "move") {
-          this.sendRaw(this.links.get(fromPeerId)!.transport, {
-            type: "error",
-            sessionId: this.sessionId,
-            seq: this.seqOut.issue(),
-            gameId: this.gameId,
-            fromPeerId: this.peerId,
-            payload: {
-              kind: "illegal-move",
-              message: err instanceof Error ? err.message : "illegal move",
-            },
-          });
+          // The mover's app restores the host's position. Not an error here.
+          this.rejectMove(link, rejectReason(err));
+        } else {
+          this.reportError(err);
         }
-        this.events.onError?.(err instanceof Error ? err : new Error(String(err)));
       }
       return;
     }
     if (env.type === "move") return;
     if (env.type === "action") {
-      const action = (env.payload as { action?: unknown })?.action;
+      const action = (env.payload as { action?: unknown } | null | undefined)?.action;
       try {
         this.hostApplyAndRelayAction(fromPeerId, action);
       } catch (err) {
-        this.events.onError?.(err instanceof Error ? err : new Error(String(err)));
+        this.reportError(err);
       }
       return;
     }
     if (env.type === "sync-request") {
-      this.sendRaw(this.links.get(fromPeerId)!.transport, {
+      this.trySendRaw(transport, {
         type: "sync-state",
         sessionId: this.sessionId,
         seq: this.seqOut.issue(),
@@ -1113,44 +1648,76 @@ export class P2pSessionImpl implements P2pSession {
       this.dropPeer(fromPeerId, "bye");
       return;
     }
-    if (env.type === "resign" || env.type === "draw-offer" || env.type === "draw-reply") {
-      this.relayToOthers(fromPeerId, env);
+    if (env.type === "resign" || env.type === "draw-offer") {
+      // Relayed without whatever payload the sender attached.
+      this.relayToOthers(fromPeerId, { ...env, payload: undefined });
+      return;
+    }
+    if (env.type === "draw-reply") {
+      const accept = (env.payload as { accept?: unknown } | null | undefined)?.accept;
+      if (typeof accept !== "boolean") return;
+      this.relayToOthers(fromPeerId, { ...env, payload: { accept } });
     }
   }
 
+  /** Host: refuse a move. Only the mover hears of it, with the host's position. */
+  private rejectMove(link: PeerLink, reason: string): void {
+    this.trySendRaw(link.transport, {
+      type: "move-reject",
+      sessionId: this.sessionId,
+      seq: this.seqOut.issue(),
+      gameId: this.gameId,
+      fromPeerId: this.peerId,
+      payload: { reason, state: this.rules.snapshot() },
+    });
+  }
+
   private onGuestChannelMessage(raw: string): void {
+    this.guarded(() => this.handleGuestChannelMessage(raw));
+  }
+
+  private handleGuestChannelMessage(raw: string): void {
     let env: P2pEnvelope;
     try {
       env = decodeEnvelope(raw);
     } catch (err) {
-      this.events.onError?.(err instanceof Error ? err : new Error(String(err)));
+      this.reportError(err);
       return;
     }
-    if (env.sessionId !== this.sessionId) return;
+    if (env.sessionId !== this.sessionId || env.gameId !== this.gameId) return;
+    this.guestMissedPongs = 0; // the host is there
     if (env.type !== "ping" && env.type !== "pong" && env.type !== "ack") {
       if (!this.seqIn.accept(env.fromPeerId, env.seq)) return;
     }
     if (env.type === "ping") {
-      this.sendRaw(this.guestTransport!, {
-        type: "pong",
-        sessionId: this.sessionId,
-        seq: this.seqOut.issue(),
-        gameId: this.gameId,
-        fromPeerId: this.peerId,
-      });
+      if (this.guestTransport) {
+        this.trySendRaw(this.guestTransport, {
+          type: "pong",
+          sessionId: this.sessionId,
+          seq: this.seqOut.issue(),
+          gameId: this.gameId,
+          fromPeerId: this.peerId,
+        });
+      }
       return;
     }
     if (env.type === "welcome") {
-      const payload = env.payload as {
-        players?: P2pPlayer[];
-        state?: { fen: string; moves: string[] };
-      };
-      if (payload.players) this.playersInternal = payload.players;
-      if (payload.state) {
-        this.rules.load(payload.state);
-        this.events.onSync?.(payload.state);
+      const welcome = parseWelcomePayload(env.payload);
+      if (!welcome) {
+        this.reportError(new P2pError("protocol", "Bad welcome from the host"));
+        return;
       }
-      if (!this.welcomed) {
+      this.rules.load(welcome.state);
+      this.playersInternal = welcome.players;
+      this.events.onSync?.(welcome.state);
+      if (welcome.rejoinToken && welcome.rejoinToken !== this.token) {
+        this.token = welcome.rejoinToken;
+        this.events.onRejoinToken?.(welcome.rejoinToken);
+      }
+      if (this.episode) {
+        // Back in: same seat, full state.
+        this.completeEpisode();
+      } else if (!this.welcomed) {
         // The host confirmed the seat.
         this.welcomed = true;
         if (this.welcomeTimer) clearTimeout(this.welcomeTimer);
@@ -1161,38 +1728,54 @@ export class P2pSessionImpl implements P2pSession {
       return;
     }
     if (env.type === "sync-state") {
-      const state = env.payload as { fen: string; moves: string[] };
+      const state = parseSyncState(env.payload);
+      if (!state) {
+        this.reportError(new P2pError("protocol", "Bad sync from the host"));
+        return;
+      }
       this.rules.load(state);
       this.events.onSync?.(state);
       return;
     }
     if (env.type === this.rules.wireType) {
-      try {
-        const r = this.rules.applyEcho(env.payload);
-        if (r.kind === "applied") {
-          this.gameStarted = true;
-          this.emitRulesEvent(r.event, env.fromPeerId);
-        } else if (r.kind === "gap") {
-          this.requestSync();
-        }
-      } catch (err) {
-        this.events.onError?.(err instanceof Error ? err : new Error(String(err)));
+      const r = this.rules.applyEcho(env.payload);
+      if (r.kind === "applied") {
+        this.gameStarted = true;
+        // The mover already knows its own move: it is in the history, but the
+        // app is not told about it as a peer's move.
+        const own = r.event.type === "move" && env.fromPeerId === this.peerId;
+        if (!own) this.emitRulesEvent(r.event, env.fromPeerId);
+      } else if (r.kind === "gap") {
+        this.requestSync();
       }
       return;
     }
     if (env.type === "move") return;
     if (env.type === "action") {
-      const action = (env.payload as { action?: unknown })?.action;
+      const action = (env.payload as { action?: unknown } | null | undefined)?.action;
       this.gameStarted = true;
       this.events.onPeerAction?.(action, env.fromPeerId);
       return;
     }
+    if (env.type === "move-reject") {
+      const reject = parseMoveReject(env.payload);
+      if (!reject) {
+        this.reportError(new P2pError("protocol", "Bad move-reject from the host"));
+        return;
+      }
+      // Put the board back to the host's position, then tell the app.
+      this.rules.load(reject.state);
+      this.events.onMoveRejected?.(reject.reason, reject.state);
+      return;
+    }
     if (env.type === "error") {
-      const p = env.payload as { message?: string; kind?: string };
-      this.events.onError?.(
+      const p = (typeof env.payload === "object" && env.payload !== null
+        ? env.payload
+        : {}) as { message?: unknown; kind?: unknown };
+      this.reportError(
         new P2pError(
           p.kind === "illegal-move" ? "illegal-move" : "protocol",
-          p.message ?? "Peer error",
+          typeof p.message === "string" ? p.message.slice(0, 200) : "Peer error",
         ),
       );
       return;
@@ -1203,7 +1786,6 @@ export class P2pSessionImpl implements P2pSession {
       this.events.onError?.(new P2pError("host-left", "Host left; game ended"));
     }
   }
-
   /**
    * Host: let the rules plug-in validate and apply an action, then echo the
    * result to every guest (including the sender), in host order.

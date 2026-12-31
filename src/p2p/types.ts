@@ -185,7 +185,13 @@ export interface P2pSession {
   getMoves(): string[];
   /** Host publishes / refreshes an invite (duel or until group is full). */
   createInvite(): P2pInvite;
-  sendMove(san: string): void;
+  /**
+   * A chess move as SAN, or as squares (`{ from, to, promotion? }`).
+   * The host checks it. Host: an illegal or out-of-turn move calls
+   * `onMoveRejected` and throws. Guest: a malformed move throws; a move the
+   * host refuses comes back as `onMoveRejected`.
+   */
+  sendMove(move: string | P2pMoveSquares): void;
   sendAction(action: unknown): void;
   resign(): void;
   offerDraw(): void;
