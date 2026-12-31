@@ -140,6 +140,7 @@ describe("1b host: disconnected is temporary, closed and failed start the hold",
     const host = makeHost(hub, "d4", { events: log.events, limits: { holdMs: 5_000 } });
     const g = makeGuest(hub, "d4", host.createInvite(), "g1");
     await settle(500);
+    vanish(g); // a closed channel is now reported to the guest, which would come back: it never does
     force(hostLink(host, "g1"), "closed");
     await settle(4_900);
     expect(log.left).toEqual([]);
@@ -498,14 +499,14 @@ describe("row 5: a group guest that drops does not change the host", () => {
 
   it("when the last guest is lost, the status follows the seat table", async () => {
     const { host, gs, log } = await group("r5c", 2);
-    vanish(gs[0]!);
-    vanish(gs[1]!);
     kill(host, "g1");
     await settle(100);
     expect(host.status).toBe("connected"); // g2 is still up
     kill(host, "g2");
     await settle(100);
     expect(host.status).toBe("reconnecting"); // nobody up, both held
+    vanish(gs[0]!); // neither guest ever comes back
+    vanish(gs[1]!);
     await settle(120_100);
     expect(log.left.sort()).toEqual(["g1", "g2"]);
     expect(log.peerLeft).toEqual([]);

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  MemorySignallingHub,
   P2pError,
   createTransport,
   resetMemoryTransports,
@@ -948,5 +949,119 @@ describe("memory transport", () => {
     await flush();
     await p;
     expect(host.state).toBe("connected");
+  });
+});
+
+// --- 8c: the memory transport reports a close to the other side ------------------------------------
+
+describe("memory transport: close is reported to the other side, asynchronously", () => {
+  async function pair(hubId: string) {
+    const hub = new MemorySignallingHub();
+    const host = createTransport({
+      localPeerId: "h",
+      sessionId: "s",
+      signalling: hub.createAdapter("h"),
+      kind: "memory",
+      memoryHubId: hubId,
+    });
+    const guest = createTransport({
+      localPeerId: "g",
+      sessionId: "s",
+      signalling: hub.createAdapter("g"),
+      kind: "memory",
+      memoryHubId: hubId,
+    });
+    guest.armGuest("h", { requestId: RID });
+    void host.connectAsHost("g", { attemptId: 1, requestId: RID }).catch(() => undefined);
+    await flush();
+    expect(host.state).toBe("connected");
+    expect(guest.state).toBe("connected");
+    return { host, guest };
+  }
+  const tick = async () => {
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+  };
+
+  it("host.close(): the guest still says connected at once, then closed", async () => {
+    const { host, guest } = await pair("c1");
+    const seen = states(guest);
+    host.close();
+    expect(guest.state).toBe("connected"); // not synchronous
+    await tick();
+    expect(guest.state).toBe("closed");
+    expect(seen).toEqual(["closed"]);
+    expect(() => guest.send("x")).toThrow(P2pError);
+  });
+
+  it("guest.close() is reported to the host the same way", async () => {
+    const { host, guest } = await pair("c2");
+    guest.close();
+    expect(host.state).toBe("connected");
+    await tick();
+    expect(host.state).toBe("closed");
+  });
+
+  it("messages sent before the close arrive before the closed event", async () => {
+    const { host, guest } = await pair("c3");
+    const order: string[] = [];
+    guest.onMessage((m) => order.push(`msg:${m}`));
+    guest.onState((s) => order.push(`state:${s}`));
+    host.send("one");
+    host.send("two");
+    host.close();
+    await tick();
+    expect(order).toEqual(["msg:one", "msg:two", "state:closed"]);
+  });
+
+  it("closing twice reports once", async () => {
+    const { host, guest } = await pair("c4");
+    const seen = states(guest);
+    host.close();
+    host.close();
+    await tick();
+    expect(seen).toEqual(["closed"]);
+  });
+
+  it("closing a transport that never connected reports nothing and does not throw", async () => {
+    const hub = new MemorySignallingHub();
+    const t = createTransport({
+      localPeerId: "g",
+      sessionId: "s",
+      signalling: hub.createAdapter("g"),
+      kind: "memory",
+      memoryHubId: "c5",
+    });
+    t.armGuest("h", { requestId: RID });
+    expect(() => t.close()).not.toThrow();
+    expect(t.state).toBe("closed");
+  });
+
+  it("a silent drop does not tell the other side, and later closes stay silent", async () => {
+    const { host, guest } = await pair("c6");
+    const seen = states(guest);
+    host.killForTests(); // the network is gone
+    await tick();
+    expect(host.state).toBe("closed");
+    expect(guest.state).toBe("connected");
+    host.close();
+    expect(() => guest.send("into the void")).toThrow(P2pError); // a dead pipe
+    await tick();
+    expect(guest.state).toBe("connected");
+    expect(seen).toEqual([]);
+  });
+
+  it("a drop with notifyPeer tells the other side", async () => {
+    const { host, guest } = await pair("c7");
+    host.killForTests({ notifyPeer: true });
+    await tick();
+    expect(guest.state).toBe("closed");
+  });
+
+  it("the side that was told can still close itself", async () => {
+    const { host, guest } = await pair("c8");
+    host.close();
+    await tick();
+    expect(() => guest.close()).not.toThrow();
+    expect(guest.state).toBe("closed");
   });
 });

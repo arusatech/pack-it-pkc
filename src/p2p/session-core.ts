@@ -213,6 +213,8 @@ export class P2pSessionImpl implements P2pSession {
   private welcomed = false;
   private helloSentOn: P2pTransport | null = null;
   private lastHint: boolean | null = null;
+  /** Guest: the host said goodbye. The match is over; nothing may restart it. */
+  private ended = false;
   /** Guest: pings sent since the host last said anything. */
   private guestMissedPongs = 0;
   /** Host: hold timers, by seat. */
@@ -571,6 +573,7 @@ export class P2pSessionImpl implements P2pSession {
         this.role === "guest" &&
         this.welcomed &&
         !this.failed &&
+        !this.ended &&
         !this.episode &&
         this.guestTransport
       ) {
@@ -706,7 +709,7 @@ export class P2pSessionImpl implements P2pSession {
   }
 
   private onGuestTransportState(transport: P2pTransport, st: P2pTransportState): void {
-    if (this.failed || this.closed || transport !== this.guestTransport) return;
+    if (this.failed || this.closed || this.ended || transport !== this.guestTransport) return;
     if (st === "connected") {
       if (this.episode) {
         this.onEpisodeChannelOpen(transport);
@@ -738,7 +741,7 @@ export class P2pSessionImpl implements P2pSession {
 
   /** Guest: the link to the host is gone (closed, failed, or too many missed pings). */
   private guestLinkLost(): void {
-    if (this.failed || this.closed || !this.welcomed || this.episode) return;
+    if (this.failed || this.closed || this.ended || !this.welcomed || this.episode) return;
     const transport = this.guestTransport;
     this.guestTransport = null;
     this.guestMissedPongs = 0;
@@ -762,7 +765,8 @@ export class P2pSessionImpl implements P2pSession {
    * connection opens and no welcome follows.
    */
   private startReconnect(): void {
-    if (this.episode || this.failed || this.closed || !this.token || !this.hostPeerId) return;
+    if (this.episode || this.failed || this.closed || this.ended) return;
+    if (!this.token || !this.hostPeerId) return;
     if (this.status !== "reconnecting") this.setStatus("reconnecting");
     const ep: Episode = {
       requestId: randomHex(8),
@@ -863,7 +867,7 @@ export class P2pSessionImpl implements P2pSession {
    * unused connection is closed before it is told.
    */
   private fail(err: P2pError): void {
-    if (this.failed || this.closed) return;
+    if (this.failed || this.closed || this.ended) return;
     this.failed = true;
     this.setStatus("error");
     this.clearGuestTimers();
@@ -962,7 +966,7 @@ export class P2pSessionImpl implements P2pSession {
   }
 
   private onGuestSignal(msg: P2pSignalMessage): void {
-    if (this.failed || this.closed) return;
+    if (this.failed || this.closed || this.ended) return;
     if (msg.sessionId !== this.sessionId) return;
     if (msg.fromPeerId !== this.hostPeerId) return;
     const ep = this.episode;
@@ -1677,6 +1681,7 @@ export class P2pSessionImpl implements P2pSession {
   }
 
   private handleGuestChannelMessage(raw: string): void {
+    if (this.ended) return;
     let env: P2pEnvelope;
     try {
       env = decodeEnvelope(raw);
@@ -1780,11 +1785,34 @@ export class P2pSessionImpl implements P2pSession {
       );
       return;
     }
-    if (env.type === "bye") {
-      this.setStatus("paused");
-      this.events.onPeerLeft?.();
-      this.events.onError?.(new P2pError("host-left", "Host left; game ended"));
+    if (env.type === "bye") this.endMatch();
+  }
+
+  /**
+   * Guest: the host said goodbye. The match is over, not interrupted: stop
+   * everything that could start it again (ping, retries, token, transport), so
+   * that the channel closing afterwards, a missed ping or a late signal cannot
+   * turn this into a reconnect. close() still works.
+   */
+  private endMatch(): void {
+    if (this.ended || this.failed || this.closed) return;
+    this.ended = true;
+    this.token = null;
+    if (this.pingTimer) {
+      clearInterval(this.pingTimer);
+      this.pingTimer = null;
     }
+    this.clearGuestTimers();
+    const transport = this.guestTransport;
+    this.guestTransport = null;
+    try {
+      transport?.close();
+    } catch {
+      /* ignore */
+    }
+    this.setStatus("paused");
+    this.events.onPeerLeft?.();
+    this.events.onError?.(new P2pError("host-left", "Host left; game ended"));
   }
   /**
    * Host: let the rules plug-in validate and apply an action, then echo the

@@ -53,8 +53,11 @@ export interface P2pTransport {
   send(raw: string): void;
   onMessage(handler: (raw: string) => void): void;
   onState(handler: (state: P2pTransportState) => void): void;
-  /** Simulate channel drop (tests). */
-  killForTests(): void;
+  /**
+   * Simulate a channel drop (tests). By default the other side is not told,
+   * like a network that just went away. With `notifyPeer` it is, like a close.
+   */
+  killForTests(opts?: { notifyPeer?: boolean }): void;
   close(): void;
 }
 
@@ -109,7 +112,7 @@ abstract class BaseTransport implements P2pTransport {
   abstract connectAsHost(remotePeerId: string, opts?: ConnectAsHostOptions): Promise<void>;
   abstract armGuest(remotePeerId: string, opts?: ArmGuestOptions): void;
   abstract send(raw: string): void;
-  abstract killForTests(): void;
+  abstract killForTests(opts?: { notifyPeer?: boolean }): void;
   abstract close(): void;
 
   onMessage(handler: (raw: string) => void): void {
@@ -210,6 +213,10 @@ type MemoryPipe = {
   b: string;
   handlers: Map<string, Set<(raw: string) => void>>;
   closed: boolean;
+  /** A silent drop: nobody is told, now or later (the network is gone). */
+  dead: boolean;
+  /** Each end's callback for "the other side closed". */
+  onClose: Map<string, () => void>;
 };
 
 const memoryHubs = new Map<string, Map<string, MemoryPipe>>();
@@ -240,7 +247,7 @@ function getOrCreatePipe(
   const key = memoryKey(hubId, sessionId, a, b, attemptId);
   let pipe = hub.get(key);
   if (!pipe) {
-    pipe = { a, b, handlers: new Map(), closed: false };
+    pipe = { a, b, handlers: new Map(), closed: false, dead: false, onClose: new Map() };
     hub.set(key, pipe);
   }
   return pipe;
@@ -284,7 +291,30 @@ class MemoryTransport extends BaseTransport {
       for (const h of this.messageHandlers) h(raw);
     };
     set.add(deliver);
+    this.pipe.onClose.set(this.peerId, () => this.onRemoteClosed());
     this.setState("connected");
+  }
+
+  /**
+   * Close the pipe. The other side is told once, asynchronously and after any
+   * message already sent, as a real data channel does. A pipe that was dropped
+   * silently (`dead`) tells nobody.
+   */
+  private endPipe(): void {
+    const pipe = this.pipe;
+    if (!pipe) return;
+    const open = !pipe.closed && !pipe.dead;
+    pipe.closed = true;
+    if (open && this.remoteId) {
+      const other = pipe.onClose.get(this.remoteId);
+      if (other) queueMicrotask(other);
+    }
+  }
+
+  private onRemoteClosed(): void {
+    if (this.closedFlag) return;
+    if (this.pipe) this.pipe.closed = true;
+    this.setState("closed");
   }
 
   private async sendOffer(remotePeerId: string): Promise<void> {
@@ -405,14 +435,19 @@ class MemoryTransport extends BaseTransport {
     }
   }
 
-  killForTests(): void {
-    if (this.pipe) this.pipe.closed = true;
+  killForTests(opts: { notifyPeer?: boolean } = {}): void {
+    if (opts.notifyPeer) {
+      this.endPipe();
+    } else if (this.pipe) {
+      this.pipe.closed = true;
+      this.pipe.dead = true;
+    }
     this.setState("closed");
   }
 
   close(): void {
     this.closedFlag = true;
-    if (this.pipe) this.pipe.closed = true;
+    this.endPipe();
     this.unsub?.();
     this.unsub = null;
     this.setState("closed");
@@ -852,7 +887,7 @@ class WebRtcTransport extends BaseTransport {
     this.channel.send(raw);
   }
 
-  killForTests(): void {
+  killForTests(_opts: { notifyPeer?: boolean } = {}): void {
     this.channel?.close();
     this.pc?.close();
     this.setState("closed");
