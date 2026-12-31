@@ -91,7 +91,7 @@ describe("session passes the ICE options to its transports", () => {
       sessionId: invite.sessionId,
       fromPeerId: "g",
       toPeerId: "h",
-      body: { ticket: invite.ticket, displayName: "G" },
+      body: { ticket: invite.ticket, displayName: "G", v: 2 },
     });
     await waitFor(() => RecordingPc.configs.length === 1);
     expect(calls).toBe(1);
@@ -159,7 +159,7 @@ describe("session passes the ICE options to its transports", () => {
       sessionId: invite.sessionId,
       fromPeerId: "g",
       toPeerId: "h",
-      body: { ticket: invite.ticket, displayName: "G" },
+      body: { ticket: invite.ticket, displayName: "G", v: 2 },
     });
     await waitFor(() => RecordingPc.configs.length === 1);
     expect(RecordingPc.configs[0]).toEqual({ iceServers: STATIC });

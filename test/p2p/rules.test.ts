@@ -181,8 +181,9 @@ describe("RV-F1: a non-chess plug-in works through join and action", () => {
     expect(syncs[0]).toEqual({ fen: "0", moves: [] }); // from the welcome
     host.sendAction({ add: 2 });
     await waitFor(() => guest.getFen() === "2");
+    const before = syncs.length; // the guest also syncs once by itself after joining
     guest.requestSync();
-    await waitFor(() => syncs.length >= 2);
+    await waitFor(() => syncs.length > before);
     expect(syncs.at(-1)).toEqual({ fen: "2", moves: ["+2"] });
     host.close();
     guest.close();

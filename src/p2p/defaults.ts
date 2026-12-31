@@ -39,3 +39,6 @@ export const P2P_DEFAULTS = {
 } as const;
 
 export type P2pLimits = { -readonly [K in keyof typeof P2P_DEFAULTS]: number };
+
+/** Protocol version this release sends in invites and join requests. */
+export const P2P_PROTOCOL_VERSION = 2;

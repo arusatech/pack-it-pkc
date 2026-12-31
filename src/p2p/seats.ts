@@ -35,6 +35,8 @@ export type SeatGuest = {
   guestId: string;
   displayName: string;
   requestId?: string;
+  /** An old card guest: no ids, no rejoin token. */
+  legacy?: boolean;
 };
 
 export type AdmitResult =

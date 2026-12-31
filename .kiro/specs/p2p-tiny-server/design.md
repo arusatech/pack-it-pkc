@@ -403,6 +403,8 @@ export interface P2pRules {
   readonly wireType: "move" | "action";
   /** Fixed player count (chess: 2). Unset: taken from the options. */
   readonly fixedPlayers?: number;
+  /** Guests must send protocol v2 or newer (chess: true). Cards: unset. */
+  readonly requiresV2?: boolean;
   /** Check an untrusted wire payload. null = reject. */
   parse(payload: unknown): { action: unknown } | null;
   /** Wire payload for an action a guest sends to the host. */

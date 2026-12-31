@@ -15,6 +15,7 @@ export function createChessRules(): P2pRules {
     kind: "chess",
     wireType: "move",
     fixedPlayers: 2,
+    requiresV2: true,
 
     parse(payload) {
       const move = parseMovePayload(payload);

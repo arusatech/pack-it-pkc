@@ -39,6 +39,11 @@ export interface P2pRules {
   readonly wireType: "move" | "action";
   /** Fixed number of players (chess: 2). Unset: taken from the options. */
   readonly fixedPlayers?: number;
+  /**
+   * Guests must send protocol version 2 or newer. Old guests send unchecked
+   * actions, so a game whose rules matter (chess) refuses them.
+   */
+  readonly requiresV2?: boolean;
   /** Check an untrusted wire payload. null = reject. */
   parse(payload: unknown): { action: unknown } | null;
   /** Wire payload for an action a guest sends to the host. */

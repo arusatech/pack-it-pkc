@@ -199,6 +199,22 @@ function cleanName(v: unknown): string | null {
 }
 
 /**
+ * Random hex string from crypto.getRandomValues (2 characters per byte).
+ * Throws if secure randomness is not available: tokens must never fall back
+ * to Math.random.
+ */
+export function randomHex(bytes: number): string {
+  const c = (globalThis as { crypto?: { getRandomValues?(a: Uint8Array): Uint8Array } })
+    .crypto;
+  if (!c || typeof c.getRandomValues !== "function") {
+    throw new P2pError("protocol", "crypto.getRandomValues is not available");
+  }
+  const a = new Uint8Array(bytes);
+  c.getRandomValues(a);
+  return Array.from(a, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/**
  * A player's own display name: trimmed and cut to 64 characters, so it always
  * passes the checks other peers apply to it. A non-string becomes "".
  */
