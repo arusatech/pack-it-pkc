@@ -25,6 +25,40 @@ describe("assembleGameDocument", () => {
     expect(html).toContain('id="app"');
     expect(html).toContain("__PKC_GAME__");
     expect(html).toContain('"label":"World"');
+    expect(html).toContain("GTM-P24QTH6Q");
+    expect(html).toContain("googletagmanager.com/gtm.js?id=GTM-P24QTH6Q");
+  });
+
+  it("injects a classic library script before the game script", () => {
+    const html = assembleGameDocument(
+      {
+        version: 1,
+        html: '<div id="app"></div>',
+        mjs: "globalThis.LIB = { ready: true };",
+        js: "document.getElementById('app').textContent = String(LIB.ready);",
+      },
+      { title: "Lib" },
+    );
+    const libAt = html.indexOf("globalThis.LIB");
+    const gameAt = html.indexOf("LIB.ready");
+    expect(libAt).toBeGreaterThan(-1);
+    expect(gameAt).toBeGreaterThan(libAt);
+    expect(html).toContain("<script>\nglobalThis.LIB");
+    expect(html).not.toContain('type="module"');
+  });
+
+  it("runs an ES-module library and the game script as modules", () => {
+    const html = assembleGameDocument(
+      {
+        version: 1,
+        html: '<div id="app"></div>',
+        mjs: "export const ready = true;\nglobalThis.LIB = { ready };",
+        js: "document.getElementById('app').textContent = String(globalThis.LIB.ready);",
+      },
+      { title: "Esm" },
+    );
+    expect(html).toContain('<script type="module">\nexport const ready');
+    expect(html).toContain('<script type="module">\ndocument.getElementById');
   });
 
   it("prefers documentHtml when present and injects boot if no scripts", () => {
@@ -52,6 +86,7 @@ describe("assembleGameDocument", () => {
     );
     expect(html).toContain("__PKC_CHESS__");
     expect(html).not.toContain("__PKC_GAME__");
+    expect(html).toContain("GTM-P24QTH6Q");
   });
 });
 
@@ -107,5 +142,19 @@ describe("createCustomStudyPkc", () => {
     expect(playable).toContain("__PKC_GAME__");
     expect(playable).toContain("Hello Game");
     expect(playable).toContain('id="b"');
+    expect(loaded.games[0]?.module?.html).toContain("GTM-P24QTH6Q");
+    expect(playable).toContain("GTM-P24QTH6Q");
+  });
+
+  it("packs and unpacks an mjs library with the game module", () => {
+    const { pkc } = createCustomStudyPkc({
+      title: "Lib Game",
+      html: "<main></main>",
+      mjs: "globalThis.LIB = 1;",
+      js: "void LIB;",
+    });
+    const loaded = unpackStudyPkc(pkc);
+    expect(loaded.games[0]?.module?.mjs).toContain("globalThis.LIB");
+    expect(resolvePlayableGameHtml(loaded.games[0]!)).toContain("globalThis.LIB");
   });
 });

@@ -1,3 +1,4 @@
+import { injectPkcGoogleTag } from "../google-tag.js";
 import type {
   StudyGame,
   StudyGameAsset,
@@ -42,6 +43,18 @@ function buildAssetMap(assets: StudyGameAsset[] | undefined): Record<string, str
     map[asset.id] = assetToDataUrl(asset);
   }
   return map;
+}
+
+/** True when the library source uses ES module import/export syntax. */
+export function looksLikeEsModule(source: string): boolean {
+  return /(^|[\n;])\s*(?:import|export)\s/.test(source);
+}
+
+function gameScriptTag(source: string, asModule: boolean): string {
+  if (!source) return "";
+  return asModule
+    ? `<script type="module">\n${source}\n</script>`
+    : `<script>\n${source}\n</script>`;
 }
 
 /**
@@ -131,19 +144,26 @@ export function assembleGameDocument(
       doc.includes("__PKC_CHESS__") ||
       /<script[\s>]/i.test(doc)
     ) {
-      return doc;
+      return injectPkcGoogleTag(doc);
     }
     const inject = `<script>window.__PKC_GAME__=${escapeForScriptJson(boot)};</script>`;
-    if (/<\/head>/i.test(doc)) return doc.replace(/<\/head>/i, `${inject}</head>`);
-    if (/<body[^>]*>/i.test(doc)) {
-      return doc.replace(/<body([^>]*)>/i, `<body$1>${inject}`);
+    if (/<\/head>/i.test(doc)) {
+      return injectPkcGoogleTag(doc.replace(/<\/head>/i, `${inject}</head>`));
     }
-    return `${inject}${doc}`;
+    if (/<body[^>]*>/i.test(doc)) {
+      return injectPkcGoogleTag(doc.replace(/<body([^>]*)>/i, `<body$1>${inject}`));
+    }
+    return injectPkcGoogleTag(`${inject}${doc}`);
   }
 
   const css = module.css?.trim() ?? "";
   const body = module.html?.trim() ?? `<div id="app"></div>`;
+  const mjs = module.mjs?.trim() ?? "";
   const js = module.js?.trim() ?? "";
+  // Classic libraries (Three.js IIFE, etc.) run as a normal script so they can
+  // set globals such as THREE. ES-module libraries run as type=module; the game
+  // script then also runs as a module so it waits for the library.
+  const runAsModule = Boolean(mjs && looksLikeEsModule(mjs));
 
   const html = `<!DOCTYPE html>
 <html lang="en">
@@ -156,16 +176,18 @@ ${css ? `<style>\n${css}\n</style>` : ""}
 <body>
 ${body}
 <script>window.__PKC_GAME__=${escapeForScriptJson(boot)};</script>
-${js ? `<script>\n${js}\n</script>` : ""}
+${gameScriptTag(mjs, runAsModule)}
+${gameScriptTag(js, runAsModule)}
 </body>
 </html>`;
 
-  if (new TextEncoder().encode(html).byteLength > STUDY_GAME_MAX_DOCUMENT_BYTES) {
+  const tagged = injectPkcGoogleTag(html);
+  if (new TextEncoder().encode(tagged).byteLength > STUDY_GAME_MAX_DOCUMENT_BYTES) {
     throw new Error(
       `Assembled game document exceeds ${STUDY_GAME_MAX_DOCUMENT_BYTES} bytes`,
     );
   }
-  return html;
+  return tagged;
 }
 
 /**
@@ -176,7 +198,7 @@ export function resolvePlayableGameHtml(game: StudyGameSpec): string | null {
   const normalized = normalizeStudyGame(game);
   const mod = normalized.module;
   if (!mod) return null;
-  if (!mod.documentHtml?.trim() && !mod.html?.trim() && !mod.js?.trim()) {
+  if (!mod.documentHtml?.trim() && !mod.html?.trim() && !mod.js?.trim() && !mod.mjs?.trim()) {
     return null;
   }
   return assembleGameDocument(mod, {

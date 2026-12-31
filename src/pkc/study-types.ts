@@ -49,6 +49,10 @@ export interface RagChunk {
   page: number;
   kind: StudyBlockKind;
   text: string;
+  /** Set when the text is spoken in a video: its id in `videos`. Rebuilt from the transcript when packing. */
+  videoId?: string;
+  /** Where that text starts in the video (seconds). Missing when the transcript has no times. */
+  startSec?: number;
 }
 
 export interface FlashCard {
@@ -124,6 +128,8 @@ export interface StudyGameModule {
   html?: string;
   css?: string;
   js?: string;
+  /** Optional library script (`.mjs` / ES module or classic library). Injected before `js`. */
+  mjs?: string;
   /** Complete HTML document; skips stitching when present. */
   documentHtml?: string;
   assets?: StudyGameAsset[];
@@ -201,6 +207,30 @@ export interface PkcStudyDrive {
   url: string;
 }
 
+/** Prize shown on pack lists, e.g. `$10000`. */
+export interface PkcStudyAward {
+  /** Prize text shown on the list, e.g. `$10000`. */
+  prize: string;
+  /** Optional list label. Omitted labels leave the prize text unchanged. */
+  label?: string;
+  /** List motion for the prize line, e.g. `zoom` or `bounce`. */
+  motion?: string;
+}
+
+/** Competition notes packed with a game or study cartridge. */
+export interface PkcStudyCompetition {
+  /** Human-readable rules: AI policy, local rounds, finals city, prize play. */
+  rules: string;
+}
+
+/** Public owner of a sponsored game pack. Email is not packed. */
+export interface PkcStudyOwner {
+  /** 7-character public UserID of the sponsor / author. */
+  publicId: string;
+  /** Optional display name shown to the owner report. */
+  name?: string;
+}
+
 /** Cue linking a video timeline to a block, flashcard, or MCQ. */
 export interface PkcStudyVideoCue {
   id: string;
@@ -212,6 +242,19 @@ export interface PkcStudyVideoCue {
   offsetSec: number;
 }
 
+/** One spoken line or paragraph. Times are missing when only the text is known. */
+export interface PkcStudyTranscriptSegment {
+  startSec?: number;
+  endSec?: number;
+  text: string;
+}
+
+export interface PkcStudyVideoTranscript {
+  /** BCP 47 tag such as `en` or `hi`. */
+  language?: string;
+  segments: PkcStudyTranscriptSegment[];
+}
+
 /** Optional tutorial video (URL or packed asset) with topic cues. */
 export interface PkcStudyVideo {
   id: string;
@@ -221,6 +264,10 @@ export interface PkcStudyVideo {
   /** video/mp4 (etc.) in `assets`. Mutually exclusive with `url`. */
   assetId?: string;
   cues: PkcStudyVideoCue[];
+  /** Length of the whole video, when known. */
+  durationSec?: number;
+  /** What is said in the video. Missing on packs built before this field. */
+  transcript?: PkcStudyVideoTranscript;
 }
 
 export interface PkcStudyStats {
@@ -236,10 +283,18 @@ export interface PkcStudyDocument {
   version: typeof PKC_STUDY_VERSION;
   title?: string | null;
   source?: string | null;
+  /** Name shown in lists. Falls back to `title` when absent. */
+  displayName?: string;
   /** Knowledge category id, e.g. `science`. Optional so version 3 packs stay valid. */
   category?: string;
   /** List icon. Missing on packs built before this field. */
   icon?: PkcStudyIcon;
+  /** Optional prize advertised on Games / pack lists. */
+  award?: PkcStudyAward;
+  /** Optional competition rules for events that use this pack. */
+  competition?: PkcStudyCompetition;
+  /** Sponsor / author who should receive player scores for this pack. */
+  owner?: PkcStudyOwner;
   /** Owner's Drive copy. Missing until the pack is uploaded. */
   drive?: PkcStudyDrive;
   /** Tutorial videos + cues. Missing on packs built before this field. */

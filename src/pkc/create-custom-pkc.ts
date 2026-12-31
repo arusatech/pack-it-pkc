@@ -7,6 +7,8 @@ import { defaultPkcStudyIcon } from "./default-pkc-icon.js";
 import { normalizeStudyIcon } from "./study-icon.js";
 import {
   PKC_STUDY_VERSION,
+  type PkcStudyAward,
+  type PkcStudyCompetition,
   type PkcStudyDocument,
   type PkcStudyIcon,
   type StudyGameAsset,
@@ -14,9 +16,16 @@ import {
   type StudyGameKind,
   type StudyGameSpec,
 } from "./study-types.js";
+import {
+  normalizeStudyAward,
+  normalizeStudyCompetition,
+  normalizeStudyDisplayName,
+} from "./study-meta.js";
 
 export type CreateCustomStudyPkcOptions = {
   title?: string | null;
+  /** Name shown in lists. Defaults to `title` when omitted. */
+  displayName?: string | null;
   source?: string | null;
   kind?: StudyGameKind;
   id?: string;
@@ -27,11 +36,15 @@ export type CreateCustomStudyPkcOptions = {
    * Pass `null` to omit the icon entirely.
    */
   icon?: PkcStudyIcon | null;
+  award?: PkcStudyAward | string | null;
+  competition?: PkcStudyCompetition | string | null;
   /** Free-form config → window.__PKC_GAME__.config */
   config?: Record<string, unknown>;
   html?: string;
   css?: string;
   js?: string;
+  /** Optional library script, injected before `js` when the cartridge is assembled. */
+  mjs?: string;
   /** Prebuilt full document (skips stitching). */
   documentHtml?: string;
   assets?: StudyGameAsset[];
@@ -58,10 +71,11 @@ export function createCustomStudyDocument(
     !!(options.documentHtml?.trim() ||
       options.html?.trim() ||
       options.css?.trim() ||
-      options.js?.trim());
+      options.js?.trim() ||
+      options.mjs?.trim());
 
   if (!hasParts) {
-    throw new Error("createCustomStudyPkc requires html, css, js, and/or documentHtml");
+    throw new Error("createCustomStudyPkc requires html, css, js, mjs, and/or documentHtml");
   }
 
   const module = {
@@ -69,6 +83,7 @@ export function createCustomStudyDocument(
     html: options.html,
     css: options.css,
     js: options.js,
+    mjs: options.mjs,
     documentHtml: options.documentHtml,
     assets: options.assets,
   };
@@ -100,11 +115,22 @@ export function createCustomStudyDocument(
       ? undefined
       : normalizeStudyIcon(options.icon) ??
         normalizeStudyIcon(defaultPkcStudyIcon());
+  const displayName =
+    normalizeStudyDisplayName(options.displayName) ??
+    normalizeStudyDisplayName(title);
+  const award = options.award === null ? undefined : normalizeStudyAward(options.award);
+  const competition =
+    options.competition === null
+      ? undefined
+      : normalizeStudyCompetition(options.competition);
 
   return {
     version: PKC_STUDY_VERSION,
     title,
     source: options.source ?? null,
+    ...(displayName ? { displayName } : {}),
+    ...(award ? { award } : {}),
+    ...(competition ? { competition } : {}),
     createdAt: new Date().toISOString(),
     markdown,
     blocks: [],

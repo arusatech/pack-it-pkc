@@ -39,11 +39,24 @@ export {
   type StudyGamePlayer,
   type PkcStudyIcon,
   type PkcStudyDrive,
+  type PkcStudyAward,
+  type PkcStudyCompetition,
+  type PkcStudyOwner,
   type PkcStudyVideo,
   type PkcStudyVideoCue,
+  type PkcStudyVideoTranscript,
+  type PkcStudyTranscriptSegment,
   type PkcStudyStats,
   type PkcStudyDocument,
 } from "./study-types.js";
+export {
+  studyListName,
+  normalizeStudyDisplayName,
+  normalizeStudyAward,
+  normalizeStudyCompetition,
+  normalizeStudyOwner,
+  formatStudyAwardLine,
+} from "./study-meta.js";
 
 export {
   PKC_GAME_BRIDGE_SOURCE,
@@ -120,6 +133,30 @@ export {
 
 export { packStudyPkc, unpackStudyPkc } from "./pack-study.js";
 export {
+  STUDY_VIDEO_MAX_BYTES,
+  STUDY_VIDEOS_MAX_TOTAL_BYTES,
+  addStudyVideo,
+  detectStudyVideoMimeType,
+  followStudyVideos,
+  removeStudyVideo,
+  updateStudyVideo,
+  videosForTopic,
+  withVideoTranscriptChunks,
+  type StudyVideoDetails,
+  type StudyVideoInput,
+  type StudyVideoLimits,
+  type StudyVideoTopicInput,
+  type StudyVideoTranscriptInput,
+} from "./study-video.js";
+export {
+  formatVideoTime,
+  normalizeVideoTranscript,
+  parseVideoTime,
+  parseVideoTranscript,
+  videoTranscriptToText,
+  videoTranscriptToVtt,
+} from "./video-transcript.js";
+export {
   hasStudyIcon,
   normalizeStudyIcon,
   clampStudyIconSvg,
@@ -141,6 +178,10 @@ export {
   type MergeStudyPkcBytesInput,
   type MergeStudyPkcFilesOptions,
 } from "./merge-study-pkc.js";
+export {
+  PKC_GTM_ID,
+  injectPkcGoogleTag,
+} from "./google-tag.js";
 export {
   STUDY_GAME_MODULE_VERSION,
   STUDY_GAME_MAX_DOCUMENT_BYTES,

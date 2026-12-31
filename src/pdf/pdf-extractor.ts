@@ -1,4 +1,5 @@
 import mupdf from "mupdf";
+import { closePageDocument, openPageDocument } from "./page-document.js";
 import type { ExtractPdfBlocksOptions, PdfDocumentBlocks } from "./pdf-block-types.js";
 import { blocksToMarkdown } from "./pdf-blocks-to-markdown.js";
 import { buildPdfDocumentBlocks, extractPageBlocksFromPage } from "./pdf-block-extractor.js";
@@ -20,7 +21,7 @@ export async function extractPdfBlocks(
   bytes: Uint8Array,
   options?: ExtractPdfBlocksOptions,
 ): Promise<PdfDocumentBlocks> {
-  const doc = mupdf.Document.openDocument(bytes, "application/pdf");
+  const doc = openPageDocument(bytes);
 
   try {
     const title = doc.getMetaData(mupdf.Document.META_INFO_TITLE) ?? null;
@@ -38,7 +39,7 @@ export async function extractPdfBlocks(
 
     return buildPdfDocumentBlocks(pageResults, { title });
   } finally {
-    doc.destroy();
+    closePageDocument(doc);
   }
 }
 
@@ -47,7 +48,7 @@ export async function extractPdfBlocks(
  * Use this for draw-and-tag workflows (process content later via Process Page).
  */
 export async function createEmptyPdfDocumentBlocks(bytes: Uint8Array): Promise<PdfDocumentBlocks> {
-  const doc = mupdf.Document.openDocument(bytes, "application/pdf");
+  const doc = openPageDocument(bytes);
   try {
     const title = doc.getMetaData(mupdf.Document.META_INFO_TITLE) ?? null;
     const pageCount = doc.countPages();
@@ -77,7 +78,7 @@ export async function createEmptyPdfDocumentBlocks(bytes: Uint8Array): Promise<P
       pages,
     };
   } finally {
-    doc.destroy();
+    closePageDocument(doc);
   }
 }
 
@@ -87,7 +88,7 @@ export async function extractPdfPageBlocks(
   pageIndex: number,
   options?: ExtractPdfBlocksOptions,
 ): Promise<{ width: number; height: number; blocks: import("./pdf-block-types.js").PdfBlock[] }> {
-  const doc = mupdf.Document.openDocument(bytes, "application/pdf");
+  const doc = openPageDocument(bytes);
   try {
     if (pageIndex < 0 || pageIndex >= doc.countPages()) {
       throw new Error(`Page index out of range: ${pageIndex}`);
@@ -99,7 +100,7 @@ export async function extractPdfPageBlocks(
       page.destroy();
     }
   } finally {
-    doc.destroy();
+    closePageDocument(doc);
   }
 }
 

@@ -443,6 +443,11 @@
   z-index: 1;
 }
 
+.pce-block-label--outside {
+  left: auto;
+  right: 100%;
+}
+
 .pce-overlay-remove {
   display: inline-flex;
   align-items: center;

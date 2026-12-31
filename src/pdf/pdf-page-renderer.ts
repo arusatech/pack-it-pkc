@@ -1,4 +1,5 @@
 import mupdf from "mupdf";
+import { closePageDocument, openPageDocument } from "./page-document.js";
 
 export interface PageRenderInfo {
   pageIndex: number;
@@ -13,7 +14,7 @@ export function renderPdfPageDataUrl(
   pageIndex: number,
   targetWidth: number,
 ): { dataUrl: string; info: PageRenderInfo } {
-  const doc = mupdf.Document.openDocument(bytes, "application/pdf");
+  const doc = openPageDocument(bytes);
   try {
     const page = doc.loadPage(pageIndex);
     try {
@@ -44,7 +45,7 @@ export function renderPdfPageDataUrl(
       page.destroy();
     }
   } finally {
-    doc.destroy();
+    closePageDocument(doc);
   }
 }
 
@@ -65,7 +66,7 @@ export function renderPdfBboxToCanvas(
   const w = Math.max(1, Math.ceil(bbox.w * zoom));
   const h = Math.max(1, Math.ceil(bbox.h * zoom));
 
-  const doc = mupdf.Document.openDocument(bytes, "application/pdf");
+  const doc = openPageDocument(bytes);
   try {
     const page = doc.loadPage(pageIndex);
     try {
@@ -123,6 +124,6 @@ export function renderPdfBboxToCanvas(
       page.destroy();
     }
   } finally {
-    doc.destroy();
+    closePageDocument(doc);
   }
 }

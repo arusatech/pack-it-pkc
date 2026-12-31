@@ -25,7 +25,7 @@ export class DocxConverter implements DocumentConverter {
   ): Promise<DocumentConverterResult> {
     let mammoth: {
       convertToHtml: (
-        input: { buffer: Uint8Array },
+        input: { buffer: Uint8Array; arrayBuffer: ArrayBuffer },
         options?: { styleMap?: string },
       ) => Promise<{ value: string }>;
     };
@@ -38,7 +38,8 @@ export class DocxConverter implements DocumentConverter {
     const styleMap = typeof ctx?.styleMap === "string" ? ctx.styleMap : undefined;
     const processed = await preprocessDocx(stream.remaining());
     const result = await mammoth.convertToHtml(
-      { buffer: processed },
+      // Node reads `buffer`; the browser build of mammoth only reads `arrayBuffer`.
+      { buffer: processed, arrayBuffer: processed.slice().buffer as ArrayBuffer },
       styleMap ? { styleMap } : undefined,
     );
 

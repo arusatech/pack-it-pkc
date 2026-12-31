@@ -31,8 +31,10 @@ const external = [
 export default defineConfig({
   entry: {
     index: "src/index.ts",
+    runtime: "src/runtime.ts",
     "inference/capacitor-provider": "src/inference/capacitor-provider.ts",
     "inference/local-llm": "src/inference/hybrid-capacitor-provider.ts",
+    "inference/system-llm": "src/inference/system-llm.ts",
     "pdf/editor": "src/pdf/editor.ts",
     "assets/manifest": "src/assets/manifest.ts",
     kyc: "src/kyc/index.ts",

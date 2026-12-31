@@ -1,8 +1,9 @@
-import mupdf from "mupdf";
+import { closePageDocument, openPageDocument } from "./page-document.js";
 import {
   looksLikeChemistry,
   plainChemistryToMhchem,
 } from "./chemistry-normalize.js";
+import { detectTables } from "./detect-tables.js";
 import { extractFormSegmentsFromWords } from "./extract-form-segments.js";
 import { looksLikeMath, plainMathToLatex } from "./math-normalize.js";
 import { pageToWords } from "./mupdf-words.js";
@@ -100,6 +101,13 @@ function filterWordsInBbox(page: PdfPageLike, bbox: PdfBBox): PdfPageLike {
   return { width: page.width, words };
 }
 
+const RTL = /[\p{Script=Arabic}\p{Script=Hebrew}]/u;
+
+function inReadingOrder(row: PdfWord[]): PdfWord[] {
+  const rightToLeft = row.filter((word) => RTL.test(word.text)).length > row.length / 2;
+  return [...row].sort((a, b) => (rightToLeft ? b.x0 - a.x0 : a.x0 - b.x0));
+}
+
 function wordsToLines(words: PdfWord[]): string[] {
   if (!words.length) return [];
 
@@ -116,8 +124,7 @@ function wordsToLines(words: PdfWord[]): string[] {
   return [...rowsByY.keys()]
     .sort((a, b) => a - b)
     .map((yKey) =>
-      [...(rowsByY.get(yKey) ?? [])]
-        .sort((a, b) => a.x0 - b.x0)
+      inReadingOrder(rowsByY.get(yKey) ?? [])
         .map((w) => w.text)
         .join(" ")
         .trim(),
@@ -158,17 +165,17 @@ export function processBlockRegionFromPdf(
 
   const wantTable = block.type === "table" || block.segmentTag === "table";
   if (wantTable) {
-    const doc = mupdf.Document.openDocument(pdfBytes, "application/pdf");
+    const doc = openPageDocument(pdfBytes);
     try {
       const page = doc.loadPage(block.page);
       try {
         const pageWords = pageToWords(page);
         const region = filterWordsInBbox(pageWords, block.bbox);
-        const segments = extractFormSegmentsFromWords(region);
-        const tables = (segments ?? []).filter((s) => s.type === "table");
-        const tableSeg = largestOverlapSegment(tables, block.bbox);
+        const formTables = () => (extractFormSegmentsFromWords(region) ?? []).filter((s) => s.type === "table");
+        const tableSeg = largestOverlapSegment(detectTables(region), block.bbox)
+          ?? largestOverlapSegment(formTables(), block.bbox);
 
-        if (tableSeg && tableSeg.type === "table") {
+        if (tableSeg) {
           const tablePatch: Partial<PdfTableBlock> = {
             type: "table",
             rows: tableSeg.rows,
@@ -180,7 +187,7 @@ export function processBlockRegionFromPdf(
         page.destroy();
       }
     } finally {
-      doc.destroy();
+      closePageDocument(doc);
     }
   }
 
@@ -251,7 +258,7 @@ export function extractTextInBboxFromPdf(
   pageIndex: number,
   bbox: PdfBBox,
 ): string {
-  const doc = mupdf.Document.openDocument(pdfBytes, "application/pdf");
+  const doc = openPageDocument(pdfBytes);
   try {
     if (pageIndex < 0 || pageIndex >= doc.countPages()) return "";
     const page = doc.loadPage(pageIndex);
@@ -263,7 +270,7 @@ export function extractTextInBboxFromPdf(
       page.destroy();
     }
   } finally {
-    doc.destroy();
+    closePageDocument(doc);
   }
 }
 

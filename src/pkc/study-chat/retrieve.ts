@@ -79,7 +79,8 @@ export function collectStudySearchChunks(
     });
   }
 
-  if (out.length === 0 && doc.markdown?.trim()) {
+  // A pack can have markdown only, plus chunks from a video transcript.
+  if (!(doc.chunks ?? []).some((c) => !c.videoId && c.text?.trim()) && doc.markdown?.trim()) {
     const parts = doc.markdown
       .split(/\n{2,}/)
       .map((p) => p.trim())

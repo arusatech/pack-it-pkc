@@ -151,6 +151,10 @@ export interface PdfCanvasEditorOptions {
   /** Active assist model id (defaults to session active / SmolLM2). */
   getAssistModelId?: () => string;
   onAssistProgress?: (message: string) => void;
+  /** Extra button on every region card, such as "Add video". Call `refreshBlocks` when a label changes. */
+  blockAction?: { label: (block: PdfBlock) => string; onClick: (block: PdfBlock) => void };
+  /** Size pages by the window instead of the space left on screen. Use when the editor sits below other fields. */
+  scrollsWithPage?: boolean;
 }
 
 export class PdfCanvasEditor {
@@ -162,6 +166,8 @@ export class PdfCanvasEditor {
   private llmProvider: GgufInferenceProvider | null;
   private readonly getAssistModelId: () => string;
   private readonly onAssistProgress?: (message: string) => void;
+  private readonly blockAction?: PdfCanvasEditorOptions["blockAction"];
+  private readonly scrollsWithPage: boolean;
 
   private currentPage = 0;
   private selectedId: string | null = null;
@@ -198,6 +204,9 @@ export class PdfCanvasEditor {
 
   /** Host must be wide enough for canvas + fixed sidebar + gap. */
   private static readonly SIDE_LAYOUT_MIN_WIDTH = 920;
+  /** Size of a region label on the page, in CSS pixels. */
+  private static readonly LABEL_WIDTH = 32;
+  private static readonly LABEL_HEIGHT = 17;
 
   constructor(options: PdfCanvasEditorOptions) {
     this.container = options.container;
@@ -208,6 +217,8 @@ export class PdfCanvasEditor {
     this.llmProvider = options.llmProvider ?? null;
     this.getAssistModelId = options.getAssistModelId ?? (() => getActiveModelId() || SMOL_CHAT_MODEL_ID);
     this.onAssistProgress = options.onAssistProgress;
+    this.blockAction = options.blockAction;
+    this.scrollsWithPage = options.scrollsWithPage ?? false;
     this.imageColorMode = options.imageColorMode ?? false;
     this.mount();
     void this.bootstrap();
@@ -262,6 +273,19 @@ export class PdfCanvasEditor {
 
   getDocument(): PdfDocumentBlocks {
     return this.doc;
+  }
+
+  /** Replace the regions, for example after all pages were tagged. Does not call `onChange`. */
+  setDocument(doc: PdfDocumentBlocks): void {
+    this.doc = doc;
+    this.selectedId = null;
+    this.closeTagMenu();
+    this.refreshBlocks();
+  }
+
+  refreshBlocks(): void {
+    this.drawOverlays();
+    this.renderBlockPanel();
   }
 
   setImageColorMode(on: boolean): void {
@@ -443,6 +467,11 @@ export class PdfCanvasEditor {
     if (side && w >= this.container.clientWidth - 8) {
       // Layout class applied but column not measured yet — estimate sidebar.
       w = Math.max(40, Math.floor(this.container.clientWidth - 340 - 12));
+    }
+
+    if (this.scrollsWithPage) {
+      const fullWidthHeight = Math.ceil(w / this.getPageAspect()) + 4;
+      return { w, h: Math.max(160, Math.min(fullWidthHeight, Math.floor(window.innerHeight * 0.85))) };
     }
 
     // Canvas owns the frame: always use the full visible height under the
@@ -1231,6 +1260,7 @@ export class PdfCanvasEditor {
       const label = document.createElement("span");
       label.className = "pce-block-label";
       label.style.background = tagColor;
+      if (this.hasRoomLeftOf(block, page)) label.classList.add("pce-block-label--outside");
       label.title = `${tagLabel}: ${block.id}`;
       label.append(document.createTextNode(tagLetter));
 
@@ -1258,6 +1288,20 @@ export class PdfCanvasEditor {
 
       this.overlayLayer.append(el);
     }
+  }
+
+  /** True when the label fits beside the region, so it does not cover the first words. */
+  private hasRoomLeftOf(block: PdfBlock, page: PdfDocumentBlocks["pages"][string]): boolean {
+    const { x, y } = block.bbox;
+    const labelWidth = PdfCanvasEditor.LABEL_WIDTH / (this.pdfToCssX(1) - this.pdfToCssX(0));
+    const labelHeight = PdfCanvasEditor.LABEL_HEIGHT / (this.pdfToCssY(1) - this.pdfToCssY(0));
+    if (x < labelWidth) return false;
+    return !page.order.some((id) => {
+      const other = page.blocks[id];
+      if (!other || other === block) return false;
+      const box = other.bbox;
+      return box.x < x && box.x + box.w > x - labelWidth && box.y < y + labelHeight && box.y + box.h > y;
+    });
   }
 
   private renderBlockPanel(): void {
@@ -1456,6 +1500,20 @@ export class PdfCanvasEditor {
       card.append(this.createFormulaEditor(block));
     } else {
       card.append(this.createProseEditor(block));
+    }
+
+    if (this.blockAction) {
+      const { label, onClick } = this.blockAction;
+      const actionBtn = document.createElement("button");
+      actionBtn.type = "button";
+      actionBtn.className = "pce-small-btn pce-block-action";
+      actionBtn.textContent = label(block);
+      actionBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const page = this.doc.pages[String(block.page)];
+        onClick(page?.blocks[block.id] ?? block);
+      });
+      card.append(actionBtn);
     }
 
     card.addEventListener("click", () => {

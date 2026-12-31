@@ -40,6 +40,28 @@
         "default": "./dist/inference/local-llm.cjs"
       }
     },
+    "./inference/system-llm": {
+      "types": "./dist/inference/system-llm.d.ts",
+      "import": {
+        "types": "./dist/inference/system-llm.d.ts",
+        "default": "./dist/inference/system-llm.js"
+      },
+      "require": {
+        "types": "./dist/inference/system-llm.d.cts",
+        "default": "./dist/inference/system-llm.cjs"
+      }
+    },
+    "./runtime": {
+      "types": "./dist/runtime.d.ts",
+      "import": {
+        "types": "./dist/runtime.d.ts",
+        "default": "./dist/runtime.js"
+      },
+      "require": {
+        "types": "./dist/runtime.d.cts",
+        "default": "./dist/runtime.cjs"
+      }
+    },
     "./pdf/editor": {
       "types": "./dist/pdf/editor.d.ts",
       "import": {

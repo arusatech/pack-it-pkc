@@ -15,6 +15,8 @@ export interface P2pTransport {
   readonly peerId: string;
   readonly state: P2pTransportState;
   connectAsHost(remotePeerId: string): Promise<void>;
+  /** Listen for the host offer before join-ok, so a one-shot SDP is not missed. */
+  armGuest(remotePeerId: string): void;
   connectAsGuest(remotePeerId: string): Promise<void>;
   send(raw: string): void;
   onMessage(handler: (raw: string) => void): void;
@@ -150,7 +152,8 @@ class MemoryTransport implements P2pTransport {
     }
   }
 
-  async connectAsGuest(remotePeerId: string): Promise<void> {
+  armGuest(remotePeerId: string): void {
+    if (this.unsub) return;
     this.setState("connecting");
     this.unsub = this.signalling.onSignal((msg) => {
       if (msg.sessionId !== this.sessionId) return;
@@ -165,6 +168,10 @@ class MemoryTransport implements P2pTransport {
         this.attachPipe(remotePeerId);
       }
     });
+  }
+
+  async connectAsGuest(remotePeerId: string): Promise<void> {
+    this.armGuest(remotePeerId);
     for (let i = 0; i < 40 && this.state !== "connected"; i++) {
       await this.signalling.sendSignal({
         kind: "join-request",
@@ -279,6 +286,10 @@ class WebRtcTransport implements P2pTransport {
   private messageHandlers = new Set<(raw: string) => void>();
   private stateHandlers = new Set<(s: P2pTransportState) => void>();
   private unsub: (() => void) | null = null;
+  private remoteReady = false;
+  private pendingIce: unknown[] = [];
+  private signalChain: Promise<void> = Promise.resolve();
+  private armedRemoteId: string | null = null;
 
   constructor(opts: CreateTransportOptions) {
     this.peerId = opts.localPeerId;
@@ -339,24 +350,46 @@ class WebRtcTransport implements P2pTransport {
     return pc;
   }
 
+  private enqueueSignal(work: () => Promise<void>): void {
+    this.signalChain = this.signalChain.then(work).catch(() => undefined);
+  }
+
+  private async flushIce(): Promise<void> {
+    if (!this.pc) return;
+    this.remoteReady = true;
+    const queued = this.pendingIce.splice(0);
+    for (const candidate of queued) {
+      try {
+        await this.pc.addIceCandidate(candidate);
+      } catch {
+        /* late or duplicate candidates are ignored */
+      }
+    }
+  }
+
   private listenSignals(remotePeerId: string): void {
+    if (this.unsub) return;
     this.unsub = this.signalling.onSignal((msg) => {
       if (msg.sessionId !== this.sessionId) return;
       if (msg.fromPeerId !== remotePeerId) return;
       if (!this.pc) return;
       if (msg.kind === "answer") {
         const body = msg.body as { sdp?: string; type?: string };
-        void this.pc.setRemoteDescription({
-          type: body.type ?? "answer",
-          sdp: body.sdp,
+        this.enqueueSignal(async () => {
+          await this.pc!.setRemoteDescription({
+            type: body.type ?? "answer",
+            sdp: body.sdp,
+          });
+          await this.flushIce();
         });
       } else if (msg.kind === "offer") {
         const body = msg.body as { sdp?: string; type?: string };
-        void (async () => {
+        this.enqueueSignal(async () => {
           await this.pc!.setRemoteDescription({
             type: body.type ?? "offer",
             sdp: body.sdp,
           });
+          await this.flushIce();
           const answer = await this.pc!.createAnswer();
           await this.pc!.setLocalDescription(answer);
           await this.signalling.sendSignal({
@@ -366,10 +399,21 @@ class WebRtcTransport implements P2pTransport {
             toPeerId: remotePeerId,
             body: { type: answer.type, sdp: answer.sdp },
           });
-        })();
+        });
       } else if (msg.kind === "ice") {
         const body = msg.body as { candidate?: unknown };
-        if (body.candidate) void this.pc.addIceCandidate(body.candidate);
+        if (!body.candidate) return;
+        if (!this.remoteReady) {
+          this.pendingIce.push(body.candidate);
+          return;
+        }
+        this.enqueueSignal(async () => {
+          try {
+            await this.pc!.addIceCandidate(body.candidate);
+          } catch {
+            /* late or duplicate candidates are ignored */
+          }
+        });
       }
     });
   }
@@ -382,25 +426,39 @@ class WebRtcTransport implements P2pTransport {
     this.wireChannel(ch);
     const offer = await pc.createOffer();
     await pc.setLocalDescription(offer);
-    await this.signalling.sendSignal({
-      kind: "offer",
-      sessionId: this.sessionId,
-      fromPeerId: this.peerId,
-      toPeerId: remotePeerId,
-      body: { type: offer.type, sdp: offer.sdp },
-    });
-    await waitUntil(() => this.state === "connected" || this.state === "failed", 30_000);
+    const offerBody = { type: offer.type, sdp: offer.sdp };
+    const started = Date.now();
+    while (this.state !== "connected" && this.state !== "failed" && Date.now() - started < 30_000) {
+      await this.signalling.sendSignal({
+        kind: "offer",
+        sessionId: this.sessionId,
+        fromPeerId: this.peerId,
+        toPeerId: remotePeerId,
+        body: offerBody,
+      });
+      try {
+        await waitUntil(() => this.state === "connected" || this.state === "failed", 400);
+      } catch {
+        /* retry the same offer; the guest may have missed the first SDP */
+      }
+    }
     if (this.state !== "connected") {
       this.setState("failed");
       throw new P2pError("direct-connect-failed", "could not connect directly");
     }
   }
 
-  async connectAsGuest(remotePeerId: string): Promise<void> {
+  armGuest(remotePeerId: string): void {
+    if (this.pc && this.armedRemoteId === remotePeerId) return;
     this.setState("connecting");
     const pc = this.createPc(remotePeerId);
     pc.ondatachannel = (ev) => this.wireChannel(ev.channel);
     this.listenSignals(remotePeerId);
+    this.armedRemoteId = remotePeerId;
+  }
+
+  async connectAsGuest(remotePeerId: string): Promise<void> {
+    this.armGuest(remotePeerId);
     await waitUntil(() => this.state === "connected" || this.state === "failed", 30_000);
     if (this.state !== "connected") {
       this.setState("failed");
@@ -436,6 +494,9 @@ class WebRtcTransport implements P2pTransport {
     this.pc?.close();
     this.channel = null;
     this.pc = null;
+    this.remoteReady = false;
+    this.pendingIce = [];
+    this.armedRemoteId = null;
     this.setState("closed");
   }
 }

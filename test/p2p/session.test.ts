@@ -280,4 +280,45 @@ describe("p2p session group", () => {
     host.close();
     for (const g of guests) g.close();
   });
+
+  it("connects when the host offer is delivered only once", async () => {
+    const hub = new MemorySignallingHub();
+    let offerSent = false;
+    const oneShot = (peerId: string) => {
+      const inner = hub.createAdapter(peerId);
+      return {
+        sendSignal: (message: Parameters<typeof inner.sendSignal>[0]) => {
+          if (message.kind === "offer") {
+            if (offerSent) return;
+            offerSent = true;
+          }
+          return inner.sendSignal(message);
+        },
+        onSignal: inner.onSignal.bind(inner),
+      };
+    };
+    const host = createP2pHost({
+      packId: "Games/Chess.pkc",
+      game: "chess",
+      maxPlayers: 2,
+      displayName: "Host",
+      signalling: oneShot("host-1"),
+      peerId: "host-1",
+      transportKind: "memory",
+      memoryHubId: "oneshot",
+    });
+    const invite = host.createInvite();
+    const guest = joinP2pSession({
+      invite,
+      displayName: "Guest",
+      signalling: oneShot("guest-1"),
+      peerId: "guest-1",
+      transportKind: "memory",
+      memoryHubId: "oneshot",
+    });
+    await waitFor(() => host.status === "connected" && guest.status === "connected");
+    expect(offerSent).toBe(true);
+    host.close();
+    guest.close();
+  });
 });

@@ -9,7 +9,8 @@ export {
   type LanguageFontId,
 } from "./assets/manifest.js";
 
-export { MarkItDown, type MarkItDownOptions } from "./convert/index.js";
+export { MarkItDown, documentToPages, type DocumentPages, type MarkItDownOptions } from "./convert/index.js";
+export type { PageFontLoader, PageScript } from "./pdf/page-document.js";
 export * from "./convert/converters/index.js";
 export * from "./detect/index.js";
 export * from "./inference/index.js";

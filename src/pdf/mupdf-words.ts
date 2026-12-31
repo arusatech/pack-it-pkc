@@ -1,4 +1,5 @@
 import type { Page, Quad } from "mupdf";
+import { continuesWord } from "./page-document.js";
 import type { PdfPageLike, PdfWord } from "./pdf-word-types.js";
 
 function quadBounds(quad: Quad): { x0: number; x1: number; top: number; bottom: number } {
@@ -23,10 +24,19 @@ export function pageToWords(page: Page): PdfPageLike {
   let x1 = 0;
   let top = 0;
   let bottom = 0;
+  const fromHtml = !page.isPDF();
+  let lineEnded = false;
 
   const flush = () => {
     const text = current.trim();
-    if (text) words.push({ text, x0, x1, top, bottom });
+    const last = words[words.length - 1];
+    if (text && last && /^\p{M}/u.test(text)) {
+      // A vowel sign that MuPDF cut from its word (see `joinBrokenMarks`).
+      last.text += text;
+      last.x0 = Math.min(last.x0, x0);
+      last.x1 = Math.max(last.x1, x1);
+      last.bottom = Math.max(last.bottom, bottom);
+    } else if (text) words.push({ text, x0, x1, top, bottom });
     current = "";
   };
 
@@ -39,22 +49,28 @@ export function pageToWords(page: Page): PdfPageLike {
           return;
         }
         const b = quadBounds(quad);
+        if (lineEnded && current && !/\p{M}/u.test(c) && !continuesWord({ x0, x1, top, bottom }, b)) flush();
+        lineEnded = false;
         if (!current) {
           x0 = b.x0;
+          x1 = b.x1;
           top = b.top;
           bottom = b.bottom;
         }
-        x1 = b.x1;
+        x0 = Math.min(x0, b.x0);
+        x1 = Math.max(x1, b.x1);
         bottom = Math.max(bottom, b.bottom);
         current += c;
       },
       endLine() {
-        flush();
+        if (fromHtml) lineEnded = true;
+        else flush();
       },
     });
   } finally {
     stext.destroy();
   }
+  flush();
 
   return { width: pageWidth, words };
 }

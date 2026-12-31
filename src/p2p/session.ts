@@ -139,6 +139,7 @@ class P2pSessionImpl implements P2pSession {
       this.playersInternal = [{ peerId: this.peerId, displayName: this.displayName }];
       this.setStatus("connecting");
       this.unsubSignal = this.signalling.onSignal((m) => this.onGuestSignal(m));
+      this.armGuestTransport();
       void this.guestStart(inv);
     }
   }
@@ -383,6 +384,33 @@ class P2pSessionImpl implements P2pSession {
     void reason;
   }
 
+  private armGuestTransport(): void {
+    if (this.guestTransport || !this.hostPeerId) return;
+    const transport = createTransport({
+      localPeerId: this.peerId,
+      sessionId: this.sessionId,
+      signalling: this.signalling,
+      iceServers: this.iceServers,
+      kind: this.transportKind,
+      memoryHubId: this.memoryHubId,
+    });
+    this.guestTransport = transport;
+    transport.onMessage((raw) => this.onGuestChannelMessage(raw));
+    transport.onState((st) => {
+      if (st === "closed" || st === "failed") {
+        this.setStatus(st === "failed" ? "error" : "paused");
+        if (st === "failed") {
+          this.events.onError?.(
+            new P2pError("direct-connect-failed", "could not connect directly"),
+          );
+        } else {
+          this.events.onPeerLeft?.();
+        }
+      }
+    });
+    transport.armGuest(this.hostPeerId);
+  }
+
   private async guestStart(invite: P2pInvite): Promise<void> {
     if (Date.now() > invite.expiresAt) {
       const err = new P2pError("invite-expired", "Invite expired");
@@ -546,28 +574,9 @@ class P2pSessionImpl implements P2pSession {
   private async handleJoinOk(msg: P2pSignalMessage): Promise<void> {
     const hostId = this.hostPeerId!;
     if (msg.fromPeerId !== hostId) return;
-    const transport = createTransport({
-      localPeerId: this.peerId,
-      sessionId: this.sessionId,
-      signalling: this.signalling,
-      iceServers: this.iceServers,
-      kind: this.transportKind,
-      memoryHubId: this.memoryHubId,
-    });
-    this.guestTransport = transport;
-    transport.onMessage((raw) => this.onGuestChannelMessage(raw));
-    transport.onState((st) => {
-      if (st === "closed" || st === "failed") {
-        this.setStatus(st === "failed" ? "error" : "paused");
-        if (st === "failed") {
-          this.events.onError?.(
-            new P2pError("direct-connect-failed", "could not connect directly"),
-          );
-        } else {
-          this.events.onPeerLeft?.();
-        }
-      }
-    });
+    this.armGuestTransport();
+    const transport = this.guestTransport;
+    if (!transport) return;
     try {
       await transport.connectAsGuest(hostId);
     } catch (err) {

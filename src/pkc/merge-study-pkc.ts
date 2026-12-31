@@ -5,12 +5,14 @@ import {
   type FlashCard,
   type Mcq,
   type PkcStudyDocument,
+  type PkcStudyVideo,
   type RagChunk,
   type StudyAsset,
   type StudyBlock,
   type StudyGame,
 } from "./study-types.js";
 import { hashBytesHex } from "./study-assets.js";
+import { withVideoTranscriptChunks } from "./study-video.js";
 
 export type MergeStudySource = {
   /** Display / section label (usually the source file name). */
@@ -70,6 +72,19 @@ function remapMcq(docIdx: number, mcq: Mcq): Mcq {
   };
 }
 
+function remapVideo(docIdx: number, video: PkcStudyVideo, assetIdMap: Map<string, string>): PkcStudyVideo {
+  return {
+    ...video,
+    id: prefixId(docIdx, video.id),
+    ...(video.assetId ? { assetId: assetIdMap.get(video.assetId) ?? video.assetId } : {}),
+    cues: (video.cues ?? []).map((cue) => ({
+      ...cue,
+      id: prefixId(docIdx, cue.id),
+      target: { ...cue.target, id: prefixId(docIdx, cue.target.id) },
+    })),
+  };
+}
+
 function remapGame(docIdx: number, game: StudyGame): StudyGame {
   return {
     ...game,
@@ -96,8 +111,8 @@ function rewriteAssetRefsInMarkdown(markdown: string, assetIdMap: Map<string, st
 /**
  * Merge two or more Study PKC documents into one.
  * Flash cards and MCQs are concatenated into their respective arrays (with
- * remapped ids so sources do not collide). Blocks, chunks, assets, and games follow
- * the same pattern. Identical image bytes are deduplicated.
+ * remapped ids so sources do not collide). Blocks, chunks, assets, videos, and games
+ * follow the same pattern. Identical asset bytes are deduplicated.
  */
 export function mergeStudyDocuments(
   sources: MergeStudySource[],
@@ -113,6 +128,7 @@ export function mergeStudyDocuments(
   const flashCards: FlashCard[] = [];
   const mcqs: Mcq[] = [];
   const games: StudyGame[] = [];
+  const videos: PkcStudyVideo[] = [];
   const assets: StudyAsset[] = [];
   const assetByHash = new Map<string, string>();
   const markdownParts: string[] = [];
@@ -147,10 +163,12 @@ export function mergeStudyDocuments(
     );
 
     for (const b of doc.blocks ?? []) blocks.push(remapBlock(i, b, assetIdMap));
-    for (const c of doc.chunks ?? []) chunks.push(remapChunk(i, c));
+    // Transcript chunks are rebuilt from the merged videos below.
+    for (const c of doc.chunks ?? []) if (!c.videoId) chunks.push(remapChunk(i, c));
     for (const f of doc.flashCards ?? []) flashCards.push(remapFlashCard(i, f));
     for (const m of doc.mcqs ?? []) mcqs.push(remapMcq(i, m));
     for (const g of doc.games ?? []) games.push(remapGame(i, g));
+    for (const v of doc.videos ?? []) videos.push(remapVideo(i, v, assetIdMap));
 
     if (doc.models?.chat) chatModels.add(doc.models.chat);
     if (doc.warnings?.length) {
@@ -162,7 +180,7 @@ export function mergeStudyDocuments(
 
   const mergedGames = normalizeStudyGames(games);
 
-  return {
+  const merged: PkcStudyDocument = {
     version: PKC_STUDY_VERSION,
     title: options.title ?? first.document.title ?? first.label,
     source: options.source ?? first.label,
@@ -174,6 +192,7 @@ export function mergeStudyDocuments(
     mcqs,
     assets,
     games: mergedGames,
+    ...(videos.length > 0 ? { videos } : {}),
     models: {
       chat: [...chatModels][0] ?? first.document.models?.chat ?? null,
     },
@@ -187,6 +206,9 @@ export function mergeStudyDocuments(
     },
     warnings,
   };
+  merged.chunks = withVideoTranscriptChunks(merged);
+  merged.stats.chunkCount = merged.chunks.length;
+  return merged;
 }
 
 export type MergeStudyPkcBytesInput = {
