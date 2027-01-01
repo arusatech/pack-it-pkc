@@ -1,3 +1,4 @@
+import { ACTION_LOG_LIMITS, ActionLog } from "./action-log.js";
 import { P2P_DEFAULTS, P2P_PROTOCOL_VERSION, type P2pLimits } from "./defaults.js";
 import { P2pError } from "./errors.js";
 import {
@@ -32,6 +33,7 @@ import {
 import type {
   CreateP2pHostOptions,
   JoinP2pSessionOptions,
+  P2pAction,
   P2pHostState,
   P2pInvite,
   P2pMode,
@@ -160,6 +162,13 @@ type Episode = {
 /** Remembered request ids are capped so a long match cannot grow them forever. */
 const MAX_LINKED_REQUEST_IDS = 256;
 
+/** The ID a generic guest gives each action (16 lowercase hex characters). */
+const AID_PATTERN = /^[0-9a-f]{16}$/;
+
+/** What the host needs to know about an action beyond the rules: see hostApplyAndRelay. */
+type ActionMeta = { transient: boolean; aid: string | null };
+const NO_META: ActionMeta = { transient: false, aid: null };
+
 export class P2pSessionImpl implements P2pSession {
   role: P2pRole;
   mode: P2pMode;
@@ -236,6 +245,10 @@ export class P2pSessionImpl implements P2pSession {
   /** Guest: host peer id */
   private hostPeerId: string | null = null;
   private guestTransport: P2pTransport | null = null;
+  /** Generic sessions: the numbered action list (host side). */
+  private actionLog = new ActionLog();
+  /** Host: per guest seat, the action IDs already applied, with their numbers. */
+  private seenAids = new Map<number, Map<string, number>>();
   /** Guest: a cards host that sends no ids (an old host): its replies carry no requestId. */
   private legacyHost = false;
 
@@ -408,24 +421,38 @@ export class P2pSessionImpl implements P2pSession {
       payload: this.rules.toWire(action),
     });
   }
-  sendAction(action: unknown): void {
+  sendAction(action: unknown, opts: { transient?: boolean } = {}): void {
     if (this.status !== "connected" && this.status !== "paused") {
       throw new P2pError("not-connected", "Not connected");
     }
     const owned = this.rules.wireType === "action";
+    const transient = opts.transient === true;
+    if (transient && !owned) {
+      throw new P2pError("protocol", "transient is for generic sessions only");
+    }
     if (this.role === "host") {
-      if (owned) this.hostApplyAndRelay(this.peerId, action);
+      if (owned) this.hostApplyAndRelay(this.peerId, action, { transient, aid: null });
       else this.hostApplyAndRelayAction(this.peerId, action);
       return;
     }
+    const wire = owned
+      ? { ...(this.rules.toWire(action) as Record<string, unknown>) }
+      : { action };
+    if (transient) (wire as Record<string, unknown>).transient = true;
     this.sendToHost({
       type: "action",
       sessionId: this.sessionId,
       seq: this.seqOut.issue(),
       gameId: this.gameId,
       fromPeerId: this.peerId,
-      payload: owned ? this.rules.toWire(action) : { action },
+      payload: wire,
     });
+  }
+
+  /** Generic sessions: the ordered action list. The guest side fills in with the outbox. */
+  getActions(): P2pAction[] {
+    if (this.rules.wireType !== "action") return [];
+    return this.actionLog.all().map(({ n, fromPeerId, action }) => ({ n, fromPeerId, action }));
   }
 
   resign(): void {
@@ -1788,7 +1815,11 @@ export class P2pSessionImpl implements P2pSession {
         return;
       }
       try {
-        this.hostApplyAndRelay(fromPeerId, parsed.action);
+        if (this.rules.wireType === "action") {
+          this.hostGenericAction(fromPeerId, parsed.action, env.payload);
+        } else {
+          this.hostApplyAndRelay(fromPeerId, parsed.action);
+        }
       } catch (err) {
         if (this.rules.wireType === "move") {
           // The mover's app restores the host's position. Not an error here.
@@ -1993,7 +2024,7 @@ export class P2pSessionImpl implements P2pSession {
    * result to every guest (including the sender), in host order.
    * Seat 0 is the host; a guest's seat comes from its link.
    */
-  private hostApplyAndRelay(fromPeerId: string, action: unknown): void {
+  private hostApplyAndRelay(fromPeerId: string, action: unknown, meta: ActionMeta = NO_META): void {
     const seat =
       fromPeerId === this.peerId ? 0 : (this.links.get(fromPeerId)?.seat ?? -1);
     const res = this.rules.apply(action, seat);
@@ -2001,6 +2032,10 @@ export class P2pSessionImpl implements P2pSession {
       throw new P2pError(res.kind ?? "illegal-move", res.reason);
     }
     this.gameStarted = true;
+    if (this.rules.wireType === "action") {
+      this.relayGeneric(fromPeerId, seat, res, meta);
+      return;
+    }
     const env: P2pEnvelope = {
       type: this.rules.wireType,
       sessionId: this.sessionId,
@@ -2013,6 +2048,96 @@ export class P2pSessionImpl implements P2pSession {
     // The host UI already knows its own action; only surface peers' actions.
     if (fromPeerId !== this.peerId) {
       this.emitRulesEvent(res.event, fromPeerId);
+    }
+  }
+
+  /**
+   * Generic sessions, a guest's action. A repeated action ID from the same seat
+   * is never applied again. The sender gets the original echo back, and nobody
+   * else does. The seat comes from the link, never from the message.
+   */
+  private hostGenericAction(fromPeerId: string, action: unknown, payload: unknown): void {
+    const link = this.links.get(fromPeerId);
+    const flags = (payload ?? {}) as { transient?: unknown; aid?: unknown };
+    const transient = flags.transient === true;
+    const aid = typeof flags.aid === "string" && AID_PATTERN.test(flags.aid) ? flags.aid : null;
+    if (link && !transient && aid !== null) {
+      const prior = this.seenAids.get(link.seat)?.get(aid);
+      if (prior !== undefined) {
+        this.resendOriginal(link.transport, prior);
+        return;
+      }
+    }
+    this.hostApplyAndRelay(fromPeerId, action, { transient, aid });
+  }
+
+  /** Repeat the echo of an action already applied. Nothing is sent if it was not stored. */
+  private resendOriginal(transport: P2pTransport, n: number): void {
+    const original = this.actionLog.since(n - 1).find((e) => e.n === n);
+    if (!original) return;
+    this.trySendRaw(transport, {
+      type: "action",
+      sessionId: this.sessionId,
+      seq: this.seqOut.issue(),
+      gameId: this.gameId,
+      fromPeerId: original.fromPeerId,
+      payload: { action: original.action, n: original.n, aid: original.aid },
+    });
+  }
+
+  /**
+   * Generic sessions, after the rules accepted an action: number it, store it,
+   * and relay the echo to everyone. A transient action is relayed only. The
+   * host's own actions are seat 0 with no ID.
+   */
+  private relayGeneric(
+    fromPeerId: string,
+    seat: number,
+    res: { echo: unknown; event: P2pRulesEvent },
+    meta: ActionMeta,
+  ): void {
+    const isHost = fromPeerId === this.peerId;
+    const echo =
+      typeof res.echo === "object" && res.echo !== null
+        ? (res.echo as Record<string, unknown>)
+        : {};
+    const action = (res.event as { action?: unknown }).action;
+    if (meta.transient) {
+      this.relayToAllGuests({
+        type: "action",
+        sessionId: this.sessionId,
+        seq: this.seqOut.issue(),
+        gameId: this.gameId,
+        fromPeerId,
+        payload: { ...echo, transient: true },
+      });
+    } else {
+      const aid = isHost ? null : meta.aid;
+      const { n } = this.actionLog.append(fromPeerId, isHost ? 0 : seat, aid, action);
+      if (aid !== null) this.rememberAid(seat, aid, n);
+      this.relayToAllGuests({
+        type: "action",
+        sessionId: this.sessionId,
+        seq: this.seqOut.issue(),
+        gameId: this.gameId,
+        fromPeerId,
+        payload: { ...echo, n, aid },
+      });
+    }
+    if (!isHost) this.emitRulesEvent(res.event, fromPeerId);
+  }
+
+  /** Remember an applied action ID for one seat, up to `aidWindow` of them. */
+  private rememberAid(seat: number, aid: string, n: number): void {
+    let seen = this.seenAids.get(seat);
+    if (!seen) {
+      seen = new Map<string, number>();
+      this.seenAids.set(seat, seen);
+    }
+    seen.set(aid, n);
+    if (seen.size > ACTION_LOG_LIMITS.aidWindow) {
+      const oldest = seen.keys().next().value;
+      if (oldest !== undefined) seen.delete(oldest);
     }
   }
 

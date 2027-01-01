@@ -91,6 +91,9 @@ export interface P2pHostState {
   }[];
 }
 
+/** One entry of a generic session's action list (R23). */
+export type P2pAction = { n: number; fromPeerId: string; action: unknown };
+
 export interface P2pSessionEvents {
   onStatus?(status: P2pStatus): void;
   /**
@@ -110,7 +113,11 @@ export interface P2pSessionEvents {
    * being reconnected). Fired once at the start, then only on change.
    */
   onSignallingNeeded?(needed: boolean): void;
-  /** Group / game-agnostic action after host validation. */
+  /**
+   * An action relayed by the host, after host validation. Fired once for every
+   * action, and a guest also receives its own actions. Compare `fromPeerId`
+   * with your own peer ID to skip them.
+   */
   onPeerAction?(action: unknown, fromPeerId: string): void;
   onPlayerJoined?(peerId: string, displayName: string): void;
   onPlayerLeft?(peerId: string): void;
@@ -197,7 +204,16 @@ export interface P2pSession {
    * host refuses comes back as `onMoveRejected`.
    */
   sendMove(move: string | P2pMoveSquares): void;
-  sendAction(action: unknown): void;
+  /**
+   * Send a game action. Generic sessions only for `transient`. A transient action
+   * is relayed to the others, but is not numbered, stored or resent.
+   */
+  sendAction(action: unknown, opts?: { transient?: boolean }): void;
+  /**
+   * Generic sessions: the ordered action list, as copies. The host has the full
+   * list. Empty for chess, which keeps its moves in `getMoves()`.
+   */
+  getActions(): P2pAction[];
   resign(): void;
   offerDraw(): void;
   replyDraw(accept: boolean): void;

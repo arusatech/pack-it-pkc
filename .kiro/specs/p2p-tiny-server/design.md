@@ -492,7 +492,7 @@ export class ActionLog {
 }
 ```
 - Numbering never restarts. An entry that is not stored still takes a number, so a later echo never reuses one.
-- `validate` is the only check for lists from peers and from storage. It accepts at most `maxEntries` entries. Each entry is an object with `n` a safe integer from 1 to `lastNo`, strictly increasing. `fromPeerId` is a string of 1 to `MAX_ID_LENGTH`. `seat` is an integer from 1 to `maxSeat`. `aid` is null or 16 hex characters. `action` is JSON-safe and at most `maxActionBytes`. The total is at most `maxBytes`. It returns copies.
+- `validate` is the only check for lists from peers and from storage. It accepts at most `maxEntries` entries. Each entry is an object with `n` a safe integer from 1 to `lastNo`, strictly increasing. `fromPeerId` is a string of 1 to `MAX_ID_LENGTH`. `seat` is an integer from 0 (the host) to `maxSeat`. An entry with seat 0 SHALL have `aid` null. `aid` is null or 16 hex characters. `action` is JSON-safe and at most `maxActionBytes`. The total is at most `maxBytes`. It returns copies.
 - `getActions()` and `onActionHistory` return `P2pAction` objects, without `seat` and `aid`.
 
 ### 16.3 Host
@@ -503,6 +503,7 @@ export class ActionLog {
   - Otherwise `append` with the seat and `aid`, add the `aid` to `seenAids`, and echo `payload: { action, n, aid? }` to every link, including the sender, as today. `onPeerAction` fires only for peer actions, as today.
   - A guest with no `aid` (an old guest) is never deduplicated.
 - The original echo for a resend comes from the stored entry. If the entry was not stored, the host cannot repeat it, so it sends nothing. Its `aid` stays in `seenAids` and the guest's outbox entry then waits for the next history part (see 16.4).
+- Seat: the host sets each entry's seat from the link the action arrived on (0 for its own actions). It never reads a seat from a message.
 - Host status: a numbered generic host accepts `sendAction` while `connected`, `paused` or `reconnecting` (review fix 5). It numbers, stores and applies the action. Returning guests receive it as history. `waiting` and `closed` throw `not-connected` as today.
 - `exportHostState()` adds `actions` (stored entries with `seat` and `aid`), `actionsComplete` and `lastActionNo` when the plug-in is generic.
 - `sendAction` gets an optional second argument, `{ transient?: boolean }`.
@@ -512,13 +513,13 @@ export class ActionLog {
 - New fields: `lastNo` (highest `n` applied), `log` (`P2pAction[]` in memory), `outbox` (`{ aid, action }`, used only when the host is numbered), `historyBuf` (parts received so far), `historyOpen` (one `history-request` at a time), and `numbered` (false once the host sends an echo with no `n`).
 - The host is numbered when `invite.features` includes `"history"`. Only then does the guest send `aid`, keep an outbox and send `history-request`.
 - Echo handling (generic):
-  - `transient`: fire `onPeerAction` if the sender is not this guest. Nothing is stored.
+  - `transient`: fire `onPeerAction` if the sender is not this guest, so a guest's own transient action is not reported back to it. Nothing is stored.
   - Any echo with an `aid` that is in the outbox removes that entry, whether the echo is applied, ignored as a duplicate, or is a resend (review fix 1).
-  - `n <= lastNo`: ignore, it is a duplicate.
-  - `n == lastNo + 1`: append to `log`. If the sender is not this guest, fire `onPeerAction`.
+  - `n <= lastNo`: a repeated echo. Do not apply it and do not report it. If its `aid` is in the outbox, clear that entry.
+  - `n == lastNo + 1`: append to `log`, and fire `onPeerAction` once, whoever sent it. This includes this guest's own live echo, and an action resent from the outbox and applied for the first time (Q2 ruling, R23.4).
   - `n > lastNo + 1`: a gap. If no `history-request` is open, send one with `fromN = lastNo` and set `historyOpen`. Drop this echo, because the reply includes it.
   - No `n` (old host): apply as today, fire `onPeerAction`, and set `numbered = false`. `complete` is then false for good (Q4, confirmed).
-- Short drop: the `hello` payload after a reconnect gets `{ displayName, history: true, lastN }`. The host sends the entries after `lastN` as `history` parts after the welcome. Parts from other players fire `onPeerAction` in order, skipping numbers at or below `lastNo`. This guest's own entries are appended to `log` and not reported.
+- Short drop: the `hello` payload after a reconnect gets `{ displayName, history: true, lastN }`. The host sends the entries after `lastN` as `history` parts after the welcome. Parts from other players fire `onPeerAction` in order, skipping numbers at or below `lastNo`. This guest's own entries in a history part are appended to `log` and not reported.
 - Reload or first join: `hello` has `history: true` and no `lastN`. The host sends the whole list. The guest collects the parts and, once the last part arrives, fires `onActionHistory({ actions, complete })`. It does not fire `onPeerAction` for history. On a first join with an empty list, it fires nothing (review fix 6).
 - Last part: the host's `last` field sets `lastNo`, even if some numbers were never stored (review fix 4). `historyOpen` is cleared. `complete` is false if the host's batch says so.
 - Reset: when a part has `reset: true`, the guest replaces `log` and `lastNo` with the host's list and fires `onActionHistory` (review fix 3). The host sends `reset` when the guest's `lastN` or `fromN` is above the host's `lastNo`.

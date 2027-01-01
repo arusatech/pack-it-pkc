@@ -174,13 +174,17 @@ Requirements: R23.1, R23.2, R23.10, R23.11.
 
 ## Task 13. Action log module
 Files: `action-log.ts` (new, not exported), `test/p2p/action-log.test.ts` (new).
+- Test change (approved): the task 13 case that refused seat 0 now accepts seat 0 with `aid` null, because seat 0 is the host. Seat 0 with an `aid` is refused, and seat 5 and fractional seats are still refused.
 - Failing-first unit tests: numbering continues past a refused entry; `complete` stays false once set; `since`, `all` (copy) and `parts` (each batch at most 32 KiB of JSON).
-- `validate` refuses: a non-integer `n`, `n` out of order, a duplicate `n`, `n` above `lastNo`, a seat outside 1 to `maxSeat`, an `aid` that is not 16 hex characters or null, more than 2,000 entries, more than 512 KB, an empty or overlong `fromPeerId`, a non-JSON action, and one action above 16 KiB.
+- `validate` refuses: a non-integer `n`, `n` out of order, a duplicate `n`, `n` above `lastNo`, a seat outside 0 to `maxSeat`, seat 0 with an `aid` (the host has none), an `aid` that is not 16 hex characters or null, more than 2,000 entries, more than 512 KB, an empty or overlong `fromPeerId`, a non-JSON action, and one action above 16 KiB.
 Requirements: R23.3 (log), R23.6 (validation), R23.8.
 
 ## Task 14. Host numbering, echo, transient and in-flight dedupe
 Files: `session-core.ts`, `types.ts` (`sendAction` options), `test/p2p/generic.test.ts`.
 - Failing-first tests, generic duel and 4-seat group: every echo carries `n` and `aid`, and every device applies the same order. A `transient` action is relayed but absent from `getActions()`. A repeated `aid` from the same seat is not applied again, and the guest that sent it gets the original echo back (same `n`, same `aid`) and nobody else does. The same `aid` from another seat is applied. An old guest (legacy harness, no `aid`) plays, and its entries are stored with `aid` null.
+- Seat: the host sets the seat from the link. A guest message that claims another seat is ignored for the seat. The host's own actions are stored with seat 0 and `aid` null.
+- Own echoes (R23.4): a guest's live echo is reported once through `onPeerAction`. A repeated echo is not reported again.
+- JSDoc of `onPeerAction`: a guest also receives its own actions, and apps compare `fromPeerId` with their own peer ID.
 - Public change: `sendAction(action, { transient? })`.
 Requirements: R23.3 (host), R23.5 (host), R23.7, R23.9 (host).
 
@@ -196,6 +200,7 @@ Files: `session-core.ts`, `messages.ts` (`hello` fields, `history-request` and `
   - A guest action during `reconnecting`: `sendAction` does not throw, the action is sent after the return, and it is applied once.
   - A transient action during `reconnecting` is dropped silently.
   - An old host: no numbers, no history, `complete` false, and play works. `sendAction` still throws `not-connected` while reconnecting.
+  - Own echoes (R23.4): a live echo of the guest's own action is reported once. An action resent from the outbox and applied for the first time is reported once. A repeated echo is not reported and clears its outbox entry. Own entries in a history part are added, not reported. A guest's own transient action is not reported back.
   - A full outbox (100 entries) throws `protocol`.
 Requirements: R23.3 (guest), R23.4, R23.5 (guest), R23.9 (guest), R23.12.
 

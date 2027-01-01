@@ -7,9 +7,9 @@
  * stored, `complete` stays false for good.
  */
 import { utf8ByteLength } from "./messages.js";
+import type { P2pAction } from "./types.js";
 
-/** A public entry: what `getActions()` and `onActionHistory` return. */
-export type P2pAction = { n: number; fromPeerId: string; action: unknown };
+export type { P2pAction };
 
 /** A stored entry: a public entry plus the seat and action ID the host needs. */
 export type StoredAction = P2pAction & { seat: number; aid: string | null };
@@ -143,9 +143,11 @@ export class ActionLog {
       if ((n as number) > last) return null;
       if (typeof e.fromPeerId !== "string" || e.fromPeerId.length < 1) return null;
       if (e.fromPeerId.length > MAX_PEER_ID) return null;
-      if (!Number.isSafeInteger(e.seat) || (e.seat as number) < 1 || (e.seat as number) > maxSeat) {
+      if (!Number.isSafeInteger(e.seat) || (e.seat as number) < 0 || (e.seat as number) > maxSeat) {
         return null;
       }
+      // Seat 0 is the host, which has no action ID.
+      if (e.seat === 0 && e.aid !== null && e.aid !== undefined) return null;
       if (e.aid !== null && (typeof e.aid !== "string" || !AID.test(e.aid))) return null;
       if (!("action" in e)) return null;
       const json = safeJson(e.action);

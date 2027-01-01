@@ -142,11 +142,23 @@ describe("validate: a list from a peer or from storage", () => {
   });
 
   it.each([
-    ["seat 0", { seat: 0 }],
     ["seat above the maximum", { seat: 5 }],
     ["a fractional seat", { seat: 1.5 }],
+    ["a negative seat", { seat: -1 }],
   ])("refuses %s", (_name, patch) => {
     const list = [{ ...good()[0]!, ...patch }];
+    expect(ActionLog.validate(list, 3, 4)).toBeNull();
+  });
+
+  it("accepts seat 0 (the host) when its aid is null", () => {
+    const list = [{ ...good()[0]!, seat: 0, aid: null }];
+    expect(ActionLog.validate(list, 3, 4)).toEqual([
+      { n: 1, fromPeerId: "g1", seat: 0, aid: null, action: { a: 1 } },
+    ]);
+  });
+
+  it("refuses seat 0 with an action ID: the host has none", () => {
+    const list = [{ ...good()[0]!, seat: 0, aid: AID }];
     expect(ActionLog.validate(list, 3, 4)).toBeNull();
   });
 
