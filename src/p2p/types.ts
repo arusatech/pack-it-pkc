@@ -108,6 +108,12 @@ export type P2pAction = { n: number; fromPeerId: string; action: unknown };
 
 export interface P2pSessionEvents {
   /**
+   * The match has started, once on every device: after `startMatch()`, on the
+   * first action that is not transient, on a welcome that says it has started,
+   * and on a resume from a started state.
+   */
+  onMatchStarted?(): void;
+  /**
    * Generic sessions: the whole action list, after a reload (a guest) or a resume
    * (a host), or when the host replaces the guest's list. Not fired for an empty
    * list. `complete` is false if any action was not stored.
@@ -236,6 +242,11 @@ export interface P2pSession {
   offerDraw(): void;
   replyDraw(accept: boolean): void;
   requestSync(): void;
+  /**
+   * Host only: start the match. No new player can join after this, and seated
+   * players can still return. A second call does nothing. A guest gets `protocol`.
+   */
+  startMatch(): void;
   /**
    * Host: the state to save so the host can start again after an app restart
    * (pass it back as `CreateP2pHostOptions.resume`). Guest: `null`.

@@ -314,7 +314,7 @@ describe("task 15: gaps and duplicates", () => {
     await settle(10);
     raw.send("action", { action: { e: 5 }, n: 5, aid: null }); // still waiting: no second request
     await settle(10);
-    expect(historyRequests(raw)).toEqual([{ fromN: 1 }]);
+    expect(historyRequests(raw)).toEqual([{ fromN: 1, sum: expect.stringMatching(/^[0-9a-f]{16}$/) }]);
 
     raw.send("history", {
       actions: [

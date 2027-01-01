@@ -1,4 +1,10 @@
-import { ACTION_LOG_LIMITS, ActionLog, copyAction, type StoredAction } from "./action-log.js";
+import {
+  ACTION_LOG_LIMITS,
+  ActionLog,
+  checksumOfList,
+  copyAction,
+  type StoredAction,
+} from "./action-log.js";
 import { P2P_DEFAULTS, P2P_PROTOCOL_VERSION, type P2pLimits } from "./defaults.js";
 import { P2pError } from "./errors.js";
 import {
@@ -169,7 +175,7 @@ const AID_PATTERN = /^[0-9a-f]{16}$/;
 /** What the host needs to know about an action beyond the rules: see hostApplyAndRelay. */
 type ActionMeta = { transient: boolean; aid: string | null };
 /** A guest's hello, as the host reads it. */
-type HelloInfo = { displayName: string; history?: boolean; lastN?: number };
+type HelloInfo = { displayName: string; history?: boolean; lastN?: number; sum?: string };
 const NO_META: ActionMeta = { transient: false, aid: null };
 
 /** A payload without the fields the core adds (transient, aid, n): what the rules see. */
@@ -262,6 +268,10 @@ export class P2pSessionImpl implements P2pSession {
   private actionLog = new ActionLog();
   /** Host: per guest seat, the action IDs already applied, with their numbers. */
   private seenAids = new Map<number, Map<string, number>>();
+  /** Set once the match-started announcement has fired on this device. */
+  private matchAnnounced = false;
+  /** Guest: the full list has not yet been applied in one answer, so hellos ask for it whole. */
+  private fullListPending = true;
   /** Guest, generic: the list as this guest knows it. */
   private guestLog: P2pAction[] = [];
   /** Guest, generic: the last number this guest applied. */
@@ -339,7 +349,10 @@ export class P2pSessionImpl implements P2pSession {
         guestSeats: this.maxPlayers - 1,
         queueMax: this.limits.queueMax,
       });
-      if (state) this.restoreFromState(state);
+      if (state) {
+        this.restoreFromState(state);
+        if (state.gameStarted) this.markStarted();
+      }
       this.refreshStatus();
       this.unsubSignal = this.signalling.onSignal((m) => this.onHostSignal(m));
       this.startPingLoop();
@@ -525,6 +538,43 @@ export class P2pSessionImpl implements P2pSession {
     }
   }
 
+  /**
+   * The match has started on this device. Fires once, whatever the way it started:
+   * `startMatch()`, an action that is not transient, a welcome, a resume, or a
+   * `match-started` message (R23.18).
+   */
+  private markStarted(): void {
+    this.gameStarted = true;
+    if (this.matchAnnounced) return;
+    this.matchAnnounced = true;
+    this.events.onMatchStarted?.();
+  }
+
+  /**
+   * Host: start the match. Seated players can still return; new ones are refused.
+   * A second call does nothing. Old guests are never sent `match-started` (they
+   * have no such message), and they learn the start from their next numbered echo.
+   */
+  startMatch(): void {
+    if (this.role !== "host") {
+      throw new P2pError("protocol", "Only the host can start the match");
+    }
+    if (this.closed) throw new P2pError("closed", "Session closed");
+    if (this.gameStarted) return;
+    this.markStarted();
+    for (const link of this.links.values()) {
+      const seat = this.seatTable.seat(link.seat);
+      if (seat.state !== "taken" || seat.legacy) continue;
+      this.trySendRaw(link.transport, {
+        type: "match-started",
+        sessionId: this.sessionId,
+        seq: this.seqOut.issue(),
+        gameId: this.gameId,
+        fromPeerId: this.peerId,
+      });
+    }
+  }
+
   /** Generic sessions: the ordered action list, as copies. Empty for chess. */
   getActions(): P2pAction[] {
     if (this.rules.wireType !== "action") return [];
@@ -548,7 +598,7 @@ export class P2pSessionImpl implements P2pSession {
       fromPeerId: this.peerId,
     };
     this.broadcastOrHost(env);
-    this.gameStarted = true;
+    this.markStarted();
   }
 
   offerDraw(): void {
@@ -1155,13 +1205,18 @@ export class P2pSessionImpl implements P2pSession {
   /** Guest: the hello. A numbered guest asks for history: missed entries if it was seated earlier in this process, otherwise the whole list. */
   private helloPayload(): Record<string, unknown> {
     if (!this.numbered) return { displayName: this.displayName };
-    this.historyPendingMode = this.seatedOnce ? "missed" : "full";
+    // Until one full answer has been applied, ask for the whole list: a reload that
+    // lost its answer must not ask for "missed" entries (R23.6).
+    const full = this.fullListPending || !this.seatedOnce;
+    this.historyPendingMode = full ? "full" : "missed";
     this.dropHistory();
     const payload: Record<string, unknown> = { displayName: this.displayName, history: true };
-    if (this.seatedOnce) payload.lastN = this.lastNo;
+    if (!full) {
+      payload.lastN = this.lastNo;
+      payload.sum = checksumOfList(this.guestLog);
+    }
     return payload;
   }
-
   /** Guest, generic: one echo from the host. Its number decides what is new (R23.4). */
   private guestGenericEcho(env: P2pEnvelope): void {
     const payload = (env.payload ?? {}) as {
@@ -1183,7 +1238,7 @@ export class P2pSessionImpl implements P2pSession {
       this.histComplete = false;
       const r = this.rules.applyEcho(withoutFlags(env.payload));
       if (r.kind === "applied") {
-        this.gameStarted = true;
+        this.markStarted();
         this.emitRulesEvent(r.event, env.fromPeerId);
       }
       return;
@@ -1213,7 +1268,7 @@ export class P2pSessionImpl implements P2pSession {
           action: r.event.type === "action" ? r.event.action : undefined,
         });
       }
-      this.gameStarted = true;
+      this.markStarted();
       // A live echo is reported once, whoever sent it (R23.4).
       this.emitRulesEvent(r.event, env.fromPeerId);
       return;
@@ -1234,7 +1289,7 @@ export class P2pSessionImpl implements P2pSession {
         seq: this.seqOut.issue(),
         gameId: this.gameId,
         fromPeerId: this.peerId,
-        payload: { fromN: this.lastNo },
+        payload: { fromN: this.lastNo, sum: checksumOfList(this.guestLog) },
       });
     } catch {
       this.historyOpen = false;
@@ -1280,6 +1335,7 @@ export class P2pSessionImpl implements P2pSession {
     const reset = this.historyReset;
     const mode = this.historyPendingMode;
     this.dropHistory();
+    if (mode === "full" || reset) this.fullListPending = false;
     if (reset) {
       // The host's list wins (R23.13): ours is replaced.
       this.guestLog = [];
@@ -1290,7 +1346,7 @@ export class P2pSessionImpl implements P2pSession {
       if (e.n <= this.lastNo) continue;
       this.lastNo = e.n;
       this.guestLog.push({ n: e.n, fromPeerId: e.fromPeerId, action: e.action });
-      this.gameStarted = true;
+      this.markStarted();
       // Missed entries from other players are reported. Our own are only added.
       if (mode === "missed" && !reset && e.fromPeerId !== this.peerId) {
         this.events.onPeerAction?.(e.action, e.fromPeerId);
@@ -1764,7 +1820,9 @@ export class P2pSessionImpl implements P2pSession {
     this.playersInternal.push({ peerId: guestId, displayName });
     this.seqIn.reset(guestId);
     res.phase = "linked";
-    if (hello.history === true) this.sendHistoryAnswer(res.transport, hello.lastN ?? 0);
+    if (hello.history === true) {
+      this.sendHistoryAnswer(res.transport, hello.lastN ?? null, hello.sum ?? null);
+    }
     if (guest.requestId) {
       this.activeRequestIds.delete(guest.requestId);
       this.linkedRequestIds.add(guest.requestId);
@@ -1994,7 +2052,9 @@ export class P2pSessionImpl implements P2pSession {
       alive: true,
     });
     this.seatTable.setLink(seatNo, "up", null);
-    if (hello.history === true) this.sendHistoryAnswer(attempt.transport, hello.lastN ?? 0);
+    if (hello.history === true) {
+      this.sendHistoryAnswer(attempt.transport, hello.lastN ?? null, hello.sum ?? null);
+    }
     attempt.phase = "linked";
     this.linkedRequestIds.add(attempt.requestId);
     if (this.linkedRequestIds.size > MAX_LINKED_REQUEST_IDS) {
@@ -2123,7 +2183,12 @@ export class P2pSessionImpl implements P2pSession {
       if (this.rules.wireType !== "action") return;
       const fromN = (env.payload as { fromN?: unknown } | null | undefined)?.fromN;
       if (Number.isSafeInteger(fromN) && (fromN as number) >= 0) {
-        this.sendHistoryAnswer(transport, fromN as number);
+        const sum = (env.payload as { sum?: unknown } | null | undefined)?.sum;
+        this.sendHistoryAnswer(
+          transport,
+          fromN as number,
+          typeof sum === "string" && /^[0-9a-f]{16}$/.test(sum) ? sum : null,
+        );
       }
       return;
     }
@@ -2243,6 +2308,7 @@ export class P2pSessionImpl implements P2pSession {
       this.rules.load(welcome.state);
       this.playersInternal = welcome.players;
       this.seatedOnce = true;
+      if (welcome.gameStarted === true) this.markStarted();
       this.events.onSync?.(welcome.state);
       if (welcome.rejoinToken && welcome.rejoinToken !== this.token) {
         this.token = welcome.rejoinToken;
@@ -2271,6 +2337,10 @@ export class P2pSessionImpl implements P2pSession {
       this.events.onSync?.(state);
       return;
     }
+    if (env.type === "match-started") {
+      this.markStarted();
+      return;
+    }
     if (env.type === "history") {
       if (this.rules.wireType === "action") this.guestHistoryPart(env);
       return;
@@ -2282,7 +2352,7 @@ export class P2pSessionImpl implements P2pSession {
     if (env.type === this.rules.wireType) {
       const r = this.rules.applyEcho(env.payload);
       if (r.kind === "applied") {
-        this.gameStarted = true;
+        this.markStarted();
         // The mover already knows its own move: it is in the history, but the
         // app is not told about it as a peer's move.
         const own = r.event.type === "move" && env.fromPeerId === this.peerId;
@@ -2295,7 +2365,7 @@ export class P2pSessionImpl implements P2pSession {
     if (env.type === "move") return;
     if (env.type === "action") {
       const action = (env.payload as { action?: unknown } | null | undefined)?.action;
-      this.gameStarted = true;
+      this.markStarted();
       this.events.onPeerAction?.(action, env.fromPeerId);
       return;
     }
@@ -2364,7 +2434,7 @@ export class P2pSessionImpl implements P2pSession {
       throw new P2pError(res.kind ?? "illegal-move", res.reason);
     }
     // A transient action is a heartbeat, not a move: it must not close the seats.
-    if (!meta.transient) this.gameStarted = true;
+    if (!meta.transient) this.markStarted();
     if (this.rules.wireType === "action") {
       this.relayGeneric(fromPeerId, seat, res, meta);
       return;
@@ -2411,12 +2481,24 @@ export class P2pSessionImpl implements P2pSession {
    * done: true. An answer always has at least one part, even an empty one, so a
    * guest never waits for one that does not come.
    */
-  private sendHistoryAnswer(transport: P2pTransport, fromN: number): void {
+  private sendHistoryAnswer(
+    transport: P2pTransport,
+    fromN: number | null,
+    sum: string | null,
+  ): void {
     if (this.rules.wireType !== "action") return;
-    // A guest ahead of us (we were restored from an older save) gets the whole list,
-    // marked reset, and replaces its own (R23.13).
-    const reset = fromN > this.actionLog.lastNo;
-    const batches = this.actionLog.parts(reset ? 0 : fromN);
+    // No number: the whole list (a first join, or a reload). A number needs the same
+    // checksum at that number, or the whole list goes out marked reset (R23.13).
+    let from = 0;
+    let reset = false;
+    if (fromN !== null) {
+      from = fromN;
+      if (fromN > this.actionLog.lastNo || sum === null || sum !== this.actionLog.checksumAt(fromN)) {
+        from = 0;
+        reset = true;
+      }
+    }
+    const batches = this.actionLog.parts(from);
     const list: StoredAction[][] = batches.length > 0 ? batches : [[]];
     list.forEach((actions, i) => {
       this.trySendRaw(transport, {
@@ -2435,7 +2517,6 @@ export class P2pSessionImpl implements P2pSession {
       });
     });
   }
-
   /**
    * Repeat the echo of an action already applied. If the action was not stored,
    * the reply carries only `n` and `aid`: the guest clears its outbox entry on
@@ -2525,7 +2606,7 @@ export class P2pSessionImpl implements P2pSession {
     if (action === undefined) {
       throw new P2pError("illegal-action", "Empty action");
     }
-    this.gameStarted = true;
+    this.markStarted();
     const env: P2pEnvelope = {
       type: "action",
       sessionId: this.sessionId,

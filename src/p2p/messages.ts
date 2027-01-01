@@ -27,7 +27,8 @@ export type P2pMessageType =
   | "reject-join"
   | "move-reject"
   | "history-request"
-  | "history";
+  | "history"
+  | "match-started";
 
 export type P2pEnvelope = {
   type: P2pMessageType;
@@ -57,6 +58,7 @@ const KNOWN = new Set<string>([
   "move-reject",
   "history-request",
   "history",
+  "match-started",
 ]);
 
 export function utf8ByteLength(text: string): number {
@@ -270,7 +272,13 @@ export function parseReconnectBody(
 }
 
 /** A guest's hello. Generic guests also say they want history, and which entries they have. */
-export type P2pHelloPayload = { displayName: string; history?: boolean; lastN?: number };
+export type P2pHelloPayload = {
+  displayName: string;
+  history?: boolean;
+  lastN?: number;
+  /** The guest's checksum of its list at lastN (R23.13). */
+  sum?: string;
+};
 
 export function parseHelloPayload(payload: unknown): P2pHelloPayload | null {
   if (!isObj(payload)) return null;
@@ -281,6 +289,10 @@ export function parseHelloPayload(payload: unknown): P2pHelloPayload | null {
   // A malformed lastN is dropped, not refused: the guest then gets the whole list.
   if (Number.isSafeInteger(payload.lastN) && (payload.lastN as number) >= 0) {
     out.lastN = payload.lastN as number;
+  }
+  // A malformed checksum is dropped: the host then sends the whole list (R23.13).
+  if (typeof payload.sum === "string" && /^[0-9a-f]{16}$/.test(payload.sum)) {
+    out.sum = payload.sum;
   }
   return out;
 }

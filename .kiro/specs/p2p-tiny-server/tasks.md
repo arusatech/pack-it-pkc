@@ -263,6 +263,15 @@ Requirements: R23.10, R22.4.
 - The online chess detection and `expectGame` are not in this repo (review, Q1 to Q3). Tasks 20 and 21 are removed. The numbering stays, so Task 22 is still the last task.
 Requirements: R22.4, R23.10.
 
+## Task 23. Review fixes: history checksums, interrupted reload, match start
+Files: `session-core.ts`, `action-log.ts` (checksums), `messages.ts` (`hello` and `history-request` fields, `match-started` type), `types.ts` (`startMatch`, `onMatchStarted`), `index.ts` (check), `CHANGELOG.md`, `test/p2p/generic-sync.test.ts` (new).
+- Split history (R23.13). Each device keeps a running checksum of its stored list. The guest sends `sum` with `lastN` in `hello`, and with `fromN` in `history-request`. If the host's checksum at that number does not match, the host sends the whole list with `reset: true`. A missing checksum also means a reset. Entries not stored are left out on both sides. Test: host saves at 8, the guest gets 9 and 10, the host restarts from the save and plays its own 9 and 10, then the guest returns: both lists end the same. A history request with the right checksum gets no reset. A missing one gets a reset.
+- Interrupted reload (R23.6). A reloaded guest keeps asking for the full list until one full answer has been applied. Test: the history parts are lost after the welcome, the link drops, and the next answer is the full list: `onActionHistory` fires once, and no other player's action is reported as missed.
+- Match start (R23.18). `startMatch()` (host only) sets `gameStarted`. Seated players can still return, and new players are refused with `game-started`. A second call does nothing. A guest calling it gets `protocol`. `onMatchStarted` fires once on each device: on `startMatch()`, on the first non-transient action, on a welcome that says the game started, and on a resume from a started state. The host tells each non-old guest with the new type `match-started`; old guests are never sent it. `exportHostState()` keeps `gameStarted`.
+- Tests: a history request with the right checksum gets no reset, one without gets a reset. A legacy guest never receives `match-started`. `startMatch` on a guest throws `protocol`. Every device fires `onMatchStarted` once.
+- CHANGELOG: fix the two headings that lost their line break ("### Changed- **Chess", "### Security- Rejoin"). Add these items.
+Requirements: R23.6, R23.13, R23.18.
+
 ## Coverage: every test in design section 12 belongs to a task
 
 | Section 12 row | Task |

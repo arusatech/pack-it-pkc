@@ -29,8 +29,11 @@
   - `P2pAction` type (new).
   - `P2pInvite.features?: string[]` (new). `"history"` means the host numbers its echoes.
   - `P2pHostState.actions?`, `actionsComplete?` and `lastActionNo?` (new, optional).
-  - `P2pMessageType` gains `"history-request"` and `"history"`.
-### Changed- **Chess needs version 2 on both sides.** A host refuses a chess guest without `v: 2`, and a guest refuses an invite without it, with `version-mismatch`. Old card peers still work: they get no rejoin token and no hold, and a drop frees the seat at once, as before.
+  - `P2pMessageType` gains `"history-request"`, `"history"` and `"match-started"`.
+  - `P2pSession.startMatch()` (host only) (new).
+  - `P2pSessionEvents.onMatchStarted` (new).
+### Changed
+- **Chess needs version 2 on both sides.** A host refuses a chess guest without `v: 2`, and a guest refuses an invite without it, with `version-mismatch`. Old card peers still work: they get no rejoin token and no hold, and a drop frees the seat at once, as before.
 - A guest's own chess moves are no longer reported to it as a peer's move.
 - A join request is answered with the guest's `requestId`, and signals for a finished attempt are ignored.
 - Transport: `connectAsHost(remote, { attemptId, requestId })` and `armGuest(remote, { requestId })` take an options object. Candidates that arrive before the offer are queued. A host re-sends an offer a guest has not answered.
@@ -38,7 +41,11 @@
 - `sendAction` checks the action first. A value that is not JSON-safe throws `illegal-action`, and one over 32 KiB throws `oversized-message`. Nothing is sent or queued in either case.
 - For a generic session, `sendAction` no longer throws during a drop: the host applies the action, and a guest queues it. Chess still throws `not-connected`.
 - Transient actions no longer start the game, so they do not block later joins.
-### Security- Rejoin tokens are 128 random bits, compared in constant time, and never logged. `exportHostState()` holds the invite ticket, the rejoin tokens and the action list: store it like a credential.
+- A host restored from an older save no longer keeps a different list. `hello` and `history-request` carry a checksum of the guest's list, and a mismatch gets the whole list, marked reset. Old saves and messages without a checksum also get the whole list.
+- A reloaded guest whose first answer was lost asks for the whole list again. It no longer asks for "missed" entries until one full answer has been applied.
+- The match can be started with `startMatch()`, which stops new players from joining. `onMatchStarted` fires once on each device, when the match starts by any route. A guest that joins or returns after the start learns it from the welcome.
+### Security
+- Rejoin tokens are 128 random bits, compared in constant time, and never logged. `exportHostState()` holds the invite ticket, the rejoin tokens and the action list: store it like a credential.
 ## 1.5.0
 
 ### Added

@@ -38,6 +38,8 @@ type Rec = {
   /** The action as JSON text, so callers get a fresh copy each time. */
   json: string;
   bytes: number;
+  /** Running checksum of the stored list up to and including this entry (R23.13). */
+  sum: string;
 };
 
 /**
@@ -56,6 +58,34 @@ export function copyAction(action: unknown): unknown {
     throw new P2pError("oversized-message", "The action is too large");
   }
   return JSON.parse(json);
+}
+
+/** The checksum of an empty list. */
+export const GENESIS_SUM = "0000000000000000";
+
+/** 32-bit FNV-1a, as 8 hex characters. Not a security hash: it only shows a list has changed. */
+function fnvHex(text: string, seed: number): string {
+  let h = seed;
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(16).padStart(8, "0");
+}
+
+/** The checksum after one more stored entry. `json` is the action as JSON text. */
+function sumStep(prev: string, n: number, fromPeerId: string, json: string): string {
+  const text = JSON.stringify([prev, n, fromPeerId, json]);
+  return fnvHex(text, 0x811c9dc5) + fnvHex(text, 0x9747b28c);
+}
+
+/** The checksum of a whole list of stored entries (as `getActions()` returns them). */
+export function checksumOfList(list: { n: number; fromPeerId: string; action: unknown }[]): string {
+  let sum = GENESIS_SUM;
+  for (const e of list) {
+    sum = sumStep(sum, e.n, e.fromPeerId, safeJson(e.action) ?? "null");
+  }
+  return sum;
 }
 
 /** JSON text of a value, or null when the value is not JSON-safe. */
@@ -94,15 +124,18 @@ export class ActionLog {
       this.full = true;
       return { n, stored: false };
     }
-    this.entries.push({ n, fromPeerId, seat, aid, json, bytes });
+    const sum = sumStep(this.lastSum(), n, fromPeerId, json);
+    this.entries.push({ n, fromPeerId, seat, aid, json, bytes, sum });
     this.totalBytes += bytes;
     return { n, stored: true };
   }
 
   /** Restore a saved list into an empty log (a resumed host). The entries must be validated already. */
   restore(entries: StoredAction[], lastNo: number, complete: boolean): void {
+    let sum = GENESIS_SUM;
     this.entries = entries.map((e) => {
       const json = safeJson(e.action) ?? "null";
+      sum = sumStep(sum, e.n, e.fromPeerId, json);
       return {
         n: e.n,
         fromPeerId: e.fromPeerId,
@@ -110,11 +143,28 @@ export class ActionLog {
         aid: e.aid,
         json,
         bytes: utf8ByteLength(json),
+        sum,
       };
     });
     this.totalBytes = this.entries.reduce((sum, e) => sum + e.bytes, 0);
     this.last = lastNo;
     this.full = !complete;
+  }
+
+  /**
+   * The checksum of the stored entries up to number `n`: the checksum after the
+   * last stored entry at or below `n`, or the empty list's checksum.
+   */
+  checksumAt(n: number): string {
+    for (let i = this.entries.length - 1; i >= 0; i--) {
+      if (this.entries[i]!.n <= n) return this.entries[i]!.sum;
+    }
+    return GENESIS_SUM;
+  }
+
+  private lastSum(): string {
+    const last = this.entries[this.entries.length - 1];
+    return last ? last.sum : GENESIS_SUM;
   }
 
   /** Stored entries with a number above `n`. Copies. */
