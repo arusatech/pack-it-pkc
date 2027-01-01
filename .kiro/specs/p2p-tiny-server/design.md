@@ -521,6 +521,9 @@ export class ActionLog {
   - No `n` (old host): apply as today, fire `onPeerAction`, and set `numbered = false`. `complete` is then false for good (Q4, confirmed).
 - Short drop: the `hello` payload after a reconnect gets `{ displayName, history: true, lastN }`. The host sends the entries after `lastN` as `history` parts after the welcome. Parts from other players fire `onPeerAction` in order, skipping numbers at or below `lastNo`. This guest's own entries in a history part are appended to `log` and not reported.
 - Reload or first join: `hello` has `history: true` and no `lastN`. The host sends the whole list. The guest collects the parts and, once the last part arrives, fires `onActionHistory({ actions, complete })`. It does not fire `onPeerAction` for history. On a first join with an empty list, it fires nothing (review fix 6).
+- Mode: a history answer is `missed` when this guest asked for it with a gap request or with a `hello` that carried `lastN`. Otherwise it is `full` (reload or first join). A guest sends `lastN` only when it was seated earlier in this process, so a reloaded guest sends none. A `missed` answer fires `onPeerAction` for other players' entries. A `full` answer fires `onActionHistory` once, and only when the list is not empty.
+- Outbox push before send: an action is pushed to the outbox before it is sent. Over a synchronous transport the echo can come back inside `send()`, and it must find the entry. If the send throws, the entry is removed and the error is rethrown, so the app does not retry into a duplicate.
+- Flush: after a reconnect welcome, the guest resends the whole outbox in order, with the same `aid` and payload.
 - Last part: the host's `last` field sets `lastNo`, even if some numbers were never stored (review fix 4). `historyOpen` is cleared. `complete` is false if the host's batch says so.
 - Reset: when a part has `reset: true`, the guest replaces `log` and `lastNo` with the host's list and fires `onActionHistory` (review fix 3). The host sends `reset` when the guest's `lastN` or `fromN` is above the host's `lastNo`.
 - Outbox: when the host is numbered, the guest keeps the unechoed actions, in order, up to `maxOutbox` (100, Q5). After a reconnect welcome, and after a reset, it resends the entries that are still in the outbox, in order, with their `aid`. After a reset, an entry whose `aid` appears in the host's list is removed. The rest are resent. Entries leave when their echo arrives.
@@ -531,7 +534,10 @@ export class ActionLog {
 - `getActions()` returns a copy of `log`.
 
 ### 16.5 Messages
-- `P2pMessageType` gains `history-request` (guest to host: `{ fromN }`) and `history` (host to guest: `{ actions, last, complete, reset? }`).
+- `P2pMessageType` gains `history-request` (guest to host: `{ fromN }`) and `history` (host to guest: `{ actions, last, complete, done, reset? }`). `done` is true on the last part of one answer. An answer with nothing to send is one part with an empty `actions` list and `done: true`.
+- Host answer rule: the host sends an answer only when it has entries after `fromN`, or its last number is above `fromN` (so the guest can move its last number on, as in 16.4). Otherwise it sends nothing. This keeps a first join on an empty list silent.
+- `hello` carries `history: true` from any numbered guest. `parseHelloPayload` keeps `history` (boolean) and `lastN` (a safe integer of at least 0). A malformed `lastN` is dropped, not refused.
+- Invite: `parseInvite` keeps `features` (an array of short strings). Without it, a guest of a generic host would not know the host numbers its echoes.
 - Parsers: `fromN` is a safe integer of at least 0. A `history` part is checked with `ActionLog.validate`, against the running count and total. A failure discards `historyBuf` and any reset, fires `onError` with kind `protocol`, and changes nothing else. `last` must be a safe integer at least as high as the last `n` in the part.
 - The host sends history only to guests whose `hello` had `history: true`. It answers `history-request` with the entries after `fromN`. If `fromN` is above `lastNo`, it sends `reset`, as in 16.4.
 - Old guests never receive `history`. Their echoes and welcome stay as today.

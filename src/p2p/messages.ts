@@ -25,7 +25,9 @@ export type P2pMessageType =
   | "bye"
   | "error"
   | "reject-join"
-  | "move-reject";
+  | "move-reject"
+  | "history-request"
+  | "history";
 
 export type P2pEnvelope = {
   type: P2pMessageType;
@@ -53,6 +55,8 @@ const KNOWN = new Set<string>([
   "error",
   "reject-join",
   "move-reject",
+  "history-request",
+  "history",
 ]);
 
 export function utf8ByteLength(text: string): number {
@@ -265,10 +269,20 @@ export function parseReconnectBody(
   return { token: body.token, requestId: body.requestId };
 }
 
-export function parseHelloPayload(payload: unknown): { displayName: string } | null {
+/** A guest's hello. Generic guests also say they want history, and which entries they have. */
+export type P2pHelloPayload = { displayName: string; history?: boolean; lastN?: number };
+
+export function parseHelloPayload(payload: unknown): P2pHelloPayload | null {
   if (!isObj(payload)) return null;
   const displayName = cleanName(payload.displayName);
-  return displayName === null ? null : { displayName };
+  if (displayName === null) return null;
+  const out: P2pHelloPayload = { displayName };
+  if (payload.history === true) out.history = true;
+  // A malformed lastN is dropped, not refused: the guest then gets the whole list.
+  if (Number.isSafeInteger(payload.lastN) && (payload.lastN as number) >= 0) {
+    out.lastN = payload.lastN as number;
+  }
+  return out;
 }
 
 export type P2pSdpBody = {
@@ -454,6 +468,11 @@ function parseInvite(v: unknown): P2pInvite | null {
   if (v.v !== undefined) {
     if (!isInt(v.v, 0)) return null;
     out.v = v.v;
+  }
+  if (Array.isArray(v.features)) {
+    out.features = v.features
+      .filter((f): f is string => typeof f === "string" && f.length <= 32)
+      .slice(0, 8);
   }
   return out;
 }

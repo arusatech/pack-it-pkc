@@ -193,6 +193,9 @@ Files: `session-core.ts`, `messages.ts` (`hello` fields, `history-request` and `
 - Conflict check first: no existing test expects `sendAction` to throw while `reconnecting` (checked). If a test is found that does, stop and say which one. Do not change the test.
 - Failing-first tests:
   - A gap in `n` sends one `history-request` and fills in. A duplicate `n` is ignored.
+  - A history answer with nothing new (first join on an empty list) fires no `onActionHistory`. A `missed` answer fires `onPeerAction` for other players' entries only.
+  - A guest action whose send throws leaves no outbox entry, and the error reaches the app.
+  - A host's own action during a guest's drop: the guest receives it in the answer after its return. The host's `sendAction` is accepted while the host is `reconnecting` (R23.12, host side).
   - A short drop delivers the missed entries through `onPeerAction` in order, with no duplicates.
   - A 4-seat group: one guest drops, the others act, it returns, and every device has the same list in the same order.
   - Both sides act during a drop: after the return, both lists match.

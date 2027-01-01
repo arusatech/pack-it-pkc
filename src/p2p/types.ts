@@ -23,6 +23,8 @@ export interface P2pPlayer {
 }
 
 export interface P2pInvite {
+  /** What the host can do: `"history"` means it numbers its echoes (generic sessions). */
+  features?: string[];
   packId: string;
   game: P2pGameKind;
   mode: P2pMode;
