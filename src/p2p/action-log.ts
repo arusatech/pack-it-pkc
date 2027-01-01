@@ -1,0 +1,178 @@
+/**
+ * The ordered action list of a generic session (R23). Pure: no timers, no I/O.
+ * Internal: not exported from `index.ts`.
+ *
+ * Every numbered action takes the next number, even one that is not stored.
+ * Numbers never restart, so a later echo never reuses one. Once anything is not
+ * stored, `complete` stays false for good.
+ */
+import { utf8ByteLength } from "./messages.js";
+
+/** A public entry: what `getActions()` and `onActionHistory` return. */
+export type P2pAction = { n: number; fromPeerId: string; action: unknown };
+
+/** A stored entry: a public entry plus the seat and action ID the host needs. */
+export type StoredAction = P2pAction & { seat: number; aid: string | null };
+
+export const ACTION_LOG_LIMITS = {
+  maxEntries: 2000,
+  maxBytes: 512 * 1024,
+  maxActionBytes: 16 * 1024,
+  partBytes: 32 * 1024,
+  maxOutbox: 100,
+  aidWindow: 256,
+} as const;
+
+/** Same limit as `MAX_ID_LENGTH` in messages.ts. */
+const MAX_PEER_ID = 256;
+const AID = /^[0-9a-f]{16}$/;
+
+type Rec = {
+  n: number;
+  fromPeerId: string;
+  seat: number;
+  aid: string | null;
+  /** The action as JSON text, so callers get a fresh copy each time. */
+  json: string;
+  bytes: number;
+};
+
+/** JSON text of a value, or null when the value is not JSON-safe. */
+function safeJson(value: unknown): string | null {
+  try {
+    const text = JSON.stringify(value);
+    return text === undefined ? null : text;
+  } catch {
+    return null;
+  }
+}
+
+export class ActionLog {
+  private entries: Rec[] = [];
+  private totalBytes = 0;
+  private last = 0;
+  private full = false;
+
+  /** Number the entry, and store it unless a limit says no. */
+  append(
+    fromPeerId: string,
+    seat: number,
+    aid: string | null,
+    action: unknown,
+  ): { n: number; stored: boolean } {
+    this.last += 1;
+    const n = this.last;
+    const json = safeJson(action);
+    const bytes = json === null ? 0 : utf8ByteLength(json);
+    const fits =
+      json !== null &&
+      bytes <= ACTION_LOG_LIMITS.maxActionBytes &&
+      this.entries.length < ACTION_LOG_LIMITS.maxEntries &&
+      this.totalBytes + bytes <= ACTION_LOG_LIMITS.maxBytes;
+    if (!fits || json === null) {
+      this.full = true;
+      return { n, stored: false };
+    }
+    this.entries.push({ n, fromPeerId, seat, aid, json, bytes });
+    this.totalBytes += bytes;
+    return { n, stored: true };
+  }
+
+  /** Stored entries with a number above `n`. Copies. */
+  since(n: number): StoredAction[] {
+    return this.entries.filter((e) => e.n > n).map((e) => this.toStored(e));
+  }
+
+  /** Every stored entry. Copies. */
+  all(): StoredAction[] {
+    return this.entries.map((e) => this.toStored(e));
+  }
+
+  /** False once any entry was not stored. Sticky. */
+  get complete(): boolean {
+    return !this.full;
+  }
+
+  /** The last number given, stored or not. */
+  get lastNo(): number {
+    return this.last;
+  }
+
+  /**
+   * Stored entries after `fromN`, in batches. Each batch's JSON is at most
+   * `partBytes`. Concatenated, the batches are `since(fromN)`.
+   */
+  parts(fromN: number): StoredAction[][] {
+    const out: StoredAction[][] = [];
+    let current: StoredAction[] = [];
+    let bytes = 2; // the two brackets of the array
+    for (const e of this.entries) {
+      if (e.n <= fromN) continue;
+      const item = this.toStored(e);
+      const size = utf8ByteLength(JSON.stringify(item));
+      const comma = current.length > 0 ? 1 : 0;
+      if (current.length > 0 && bytes + comma + size > ACTION_LOG_LIMITS.partBytes) {
+        out.push(current);
+        current = [];
+        bytes = 2;
+      }
+      bytes += (current.length > 0 ? 1 : 0) + size;
+      current.push(item);
+    }
+    if (current.length > 0) out.push(current);
+    return out;
+  }
+
+  /**
+   * Check a list from a peer or from storage. Returns fresh copies, or null when
+   * anything is wrong. `lastNo` is the last number the list may reach; `maxSeat`
+   * is the highest guest seat.
+   */
+  static validate(list: unknown, lastNo: unknown, maxSeat: number): StoredAction[] | null {
+    if (!Number.isSafeInteger(lastNo) || (lastNo as number) < 0) return null;
+    const last = lastNo as number;
+    if (!Array.isArray(list) || list.length > ACTION_LOG_LIMITS.maxEntries) return null;
+    const out: StoredAction[] = [];
+    let prev = 0;
+    let total = 0;
+    for (const raw of list) {
+      if (typeof raw !== "object" || raw === null) return null;
+      const e = raw as Record<string, unknown>;
+      const n = e.n;
+      if (!Number.isSafeInteger(n) || (n as number) < 1 || (n as number) <= prev) return null;
+      if ((n as number) > last) return null;
+      if (typeof e.fromPeerId !== "string" || e.fromPeerId.length < 1) return null;
+      if (e.fromPeerId.length > MAX_PEER_ID) return null;
+      if (!Number.isSafeInteger(e.seat) || (e.seat as number) < 1 || (e.seat as number) > maxSeat) {
+        return null;
+      }
+      if (e.aid !== null && (typeof e.aid !== "string" || !AID.test(e.aid))) return null;
+      if (!("action" in e)) return null;
+      const json = safeJson(e.action);
+      if (json === null) return null;
+      const bytes = utf8ByteLength(json);
+      if (bytes > ACTION_LOG_LIMITS.maxActionBytes) return null;
+      total += bytes;
+      if (total > ACTION_LOG_LIMITS.maxBytes) return null;
+      prev = n as number;
+      out.push({
+        n: n as number,
+        fromPeerId: e.fromPeerId,
+        seat: e.seat as number,
+        aid: (e.aid as string | null) ?? null,
+        action: JSON.parse(json),
+      });
+    }
+    return out;
+  }
+
+  private toStored(e: Rec): StoredAction {
+    return {
+      n: e.n,
+      fromPeerId: e.fromPeerId,
+      seat: e.seat,
+      aid: e.aid,
+      action: JSON.parse(e.json),
+    };
+  }
+}
