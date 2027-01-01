@@ -305,6 +305,7 @@ The memory transport's connect loop changes from 40 × 25 ms to "until connected
 - Host: a cards `join-request` without `v` marks that seat `legacy`. For that guest only, the host's transport is created with `legacyIds: true`: `answer` and `ice` without `attemptId` are accepted. The host still sends `attemptId` in its `offer`; old guests ignore unknown fields. Replies carry no `requestId` because none was sent. The seat has no token and no hold. Old guests already send `hello` after connecting (`{ displayName }`), so `waitHello` works for them unchanged (R18.5).
 - Guest: toward a cards host whose invite has no `v`, the transport is armed with `legacyIds: true`. Offers without `attemptId` or `requestId` are accepted from `hostPeerId` only, and replies without `requestId` are accepted from `hostPeerId` only.
 - The legacy exemption is by peer, never global. A chess peer or a `v: 2` cards peer that omits an ID is ignored.
+- Correction: the legacy rules above cover card packs only. An old app that hosts a chess pack does so as `"cards"`, with no move checks. A chess guest must refuse such an invite with `version-mismatch` and must never join it as cards. A new chess host refuses old guests that send no `v` (R7.1).
 - Legacy test harness: a signalling wrapper strips `v`, `requestId` and `attemptId` from the guest's outgoing and incoming bodies, and the guest is given an invite without `v`. This behaves like a v1 guest.
 
 ## 12. Test plan
@@ -461,3 +462,97 @@ The internal factory takes `limits?: Partial<P2pLimits>` and merges it over `P2P
 - **Host**, computed by `computeHostSignallingNeeded(seats, closed)` in `seats.ts`: `true` if any seat is `open`, `reserved`, or `taken` with a link that is degraded or held. `false` when every seat is `taken` with its link up, and after close.
 - **Guest**: `true` while status is `connecting` or `reconnecting`. `false` for `connected`, `error`, `paused` and `closed`.
 - The session keeps the last value sent (initially "none"). It fires once at the start, then only when the new value differs. The host evaluates it inside `refreshStatus()`. The guest evaluates it inside its own status setter, so `fail()` and `close()` give `false` before `onError` and before `onStatus("closed")` is observed by the app. Order for `fail()`: status `error`, hint `false`, transport closed, `onError`.
+
+## 16. Generic sessions (R23)
+Source: `generic-sessions.md`, and the review in `generic-review.md`. The core still branches on `wireType` only, never on `game`. Chess keeps its own history and is not changed.
+
+### 16.1 Game kind
+- `CreateP2pHostOptions.game?: "chess" | "cards"`. Unset gives the generic plug-in, which is the existing `rules-cards.ts` with an action log added. The invite keeps `game: "cards"`. The JSDoc says that `"cards"` means any game without built-in rules.
+- The library has no app rules. The online chess check lives in the app repo.
+
+### 16.2 Action log (`action-log.ts`, new, pure, not exported)
+```ts
+/** Public entry: what getActions() and onActionHistory() return. */
+export type P2pAction = { n: number; fromPeerId: string; action: unknown };
+/** Stored entry: a public entry plus what the host needs to ignore a resend (review fix 2). */
+export type StoredAction = P2pAction & { seat: number; aid: string | null };
+export const ACTION_LOG_LIMITS = {
+  maxEntries: 2000, maxBytes: 512 * 1024, maxActionBytes: 16 * 1024, partBytes: 32 * 1024,
+  maxOutbox: 100, aidWindow: 256,
+} as const;
+export class ActionLog {
+  /** Numbers every entry. Stores it unless a limit is hit (then complete = false). */
+  append(fromPeerId: string, seat: number, aid: string | null, action: unknown): { n: number; stored: boolean };
+  since(n: number): StoredAction[];              // stored entries with number > n
+  all(): StoredAction[];                         // copy
+  get complete(): boolean;                       // sticky: false once anything was not stored
+  get lastNo(): number;                          // last number given, stored or not
+  parts(fromN: number): StoredAction[][];        // batches, each at most partBytes of JSON
+  static validate(list: unknown, lastNo: unknown, maxSeat: number): StoredAction[] | null;
+}
+```
+- Numbering never restarts. An entry that is not stored still takes a number, so a later echo never reuses one.
+- `validate` is the only check for lists from peers and from storage. It accepts at most `maxEntries` entries. Each entry is an object with `n` a safe integer from 1 to `lastNo`, strictly increasing. `fromPeerId` is a string of 1 to `MAX_ID_LENGTH`. `seat` is an integer from 1 to `maxSeat`. `aid` is null or 16 hex characters. `action` is JSON-safe and at most `maxActionBytes`. The total is at most `maxBytes`. It returns copies.
+- `getActions()` and `onActionHistory` return `P2pAction` objects, without `seat` and `aid`.
+
+### 16.3 Host
+- New fields: `actionLog: ActionLog`, and `seenAids: Map<seat, Set<string>>`, capped at `aidWindow` (256) per seat, oldest dropped first. The key is the seat number, because a rebound seat gets a new peer ID.
+- `hostApplyAndRelayAction(fromPeerId, action, opts)` for generic sessions:
+  - `transient`: relay `payload: { action, transient: true }` to every link. No number, no store.
+  - Otherwise, if the `aid` is already in `seenAids` for that seat, this is a resend (review fix 1). Send the original echo, with the same `n` and `aid`, to that guest only. Do not apply it again. Do not reply to anyone else.
+  - Otherwise `append` with the seat and `aid`, add the `aid` to `seenAids`, and echo `payload: { action, n, aid? }` to every link, including the sender, as today. `onPeerAction` fires only for peer actions, as today.
+  - A guest with no `aid` (an old guest) is never deduplicated.
+- The original echo for a resend comes from the stored entry. If the entry was not stored, the host cannot repeat it, so it sends nothing. Its `aid` stays in `seenAids` and the guest's outbox entry then waits for the next history part (see 16.4).
+- Host status: a numbered generic host accepts `sendAction` while `connected`, `paused` or `reconnecting` (review fix 5). It numbers, stores and applies the action. Returning guests receive it as history. `waiting` and `closed` throw `not-connected` as today.
+- `exportHostState()` adds `actions` (stored entries with `seat` and `aid`), `actionsComplete` and `lastActionNo` when the plug-in is generic.
+- `sendAction` gets an optional second argument, `{ transient?: boolean }`.
+- The invite gets `features: ["history"]`, set only by a generic host. `parseInvite` accepts it.
+
+### 16.4 Guest
+- New fields: `lastNo` (highest `n` applied), `log` (`P2pAction[]` in memory), `outbox` (`{ aid, action }`, used only when the host is numbered), `historyBuf` (parts received so far), `historyOpen` (one `history-request` at a time), and `numbered` (false once the host sends an echo with no `n`).
+- The host is numbered when `invite.features` includes `"history"`. Only then does the guest send `aid`, keep an outbox and send `history-request`.
+- Echo handling (generic):
+  - `transient`: fire `onPeerAction` if the sender is not this guest. Nothing is stored.
+  - Any echo with an `aid` that is in the outbox removes that entry, whether the echo is applied, ignored as a duplicate, or is a resend (review fix 1).
+  - `n <= lastNo`: ignore, it is a duplicate.
+  - `n == lastNo + 1`: append to `log`. If the sender is not this guest, fire `onPeerAction`.
+  - `n > lastNo + 1`: a gap. If no `history-request` is open, send one with `fromN = lastNo` and set `historyOpen`. Drop this echo, because the reply includes it.
+  - No `n` (old host): apply as today, fire `onPeerAction`, and set `numbered = false`. `complete` is then false for good (Q4, confirmed).
+- Short drop: the `hello` payload after a reconnect gets `{ displayName, history: true, lastN }`. The host sends the entries after `lastN` as `history` parts after the welcome. Parts from other players fire `onPeerAction` in order, skipping numbers at or below `lastNo`. This guest's own entries are appended to `log` and not reported.
+- Reload or first join: `hello` has `history: true` and no `lastN`. The host sends the whole list. The guest collects the parts and, once the last part arrives, fires `onActionHistory({ actions, complete })`. It does not fire `onPeerAction` for history. On a first join with an empty list, it fires nothing (review fix 6).
+- Last part: the host's `last` field sets `lastNo`, even if some numbers were never stored (review fix 4). `historyOpen` is cleared. `complete` is false if the host's batch says so.
+- Reset: when a part has `reset: true`, the guest replaces `log` and `lastNo` with the host's list and fires `onActionHistory` (review fix 3). The host sends `reset` when the guest's `lastN` or `fromN` is above the host's `lastNo`.
+- Outbox: when the host is numbered, the guest keeps the unechoed actions, in order, up to `maxOutbox` (100, Q5). After a reconnect welcome, and after a reset, it resends the entries that are still in the outbox, in order, with their `aid`. After a reset, an entry whose `aid` appears in the host's list is removed. The rest are resent. Entries leave when their echo arrives.
+- `sendAction(action, opts)` on a guest:
+  - Numbered host, status `connected` or `paused`: send now, and keep the entry in the outbox.
+  - Numbered host, status `reconnecting`: put the entry in the outbox, and send it after the return (review fix 5). A transient action is dropped silently.
+  - Otherwise (old host, chess, or another status): throw as today. A full outbox throws `protocol` with "Too many unconfirmed actions".
+- `getActions()` returns a copy of `log`.
+
+### 16.5 Messages
+- `P2pMessageType` gains `history-request` (guest to host: `{ fromN }`) and `history` (host to guest: `{ actions, last, complete, reset? }`).
+- Parsers: `fromN` is a safe integer of at least 0. A `history` part is checked with `ActionLog.validate`, against the running count and total. A failure discards `historyBuf` and any reset, fires `onError` with kind `protocol`, and changes nothing else. `last` must be a safe integer at least as high as the last `n` in the part.
+- The host sends history only to guests whose `hello` had `history: true`. It answers `history-request` with the entries after `fromN`. If `fromN` is above `lastNo`, it sends `reset`, as in 16.4.
+- Old guests never receive `history`. Their echoes and welcome stay as today.
+
+### 16.6 Restart (review fix 2 and fix 3)
+- `exportHostState()` saves `seat` and `aid` with every entry, so `seenAids` can be rebuilt on resume. Entries from `getActions()` do not show them.
+- On resume, `validate` checks the list. Then `seenAids` is rebuilt from the entries, at most `aidWindow` per seat. An entry that was never stored cannot be rebuilt, so its resend can be applied once more. The list is complete false in that case, which the app already sees.
+- The resumed host's `lastNo` is `lastActionNo`. Its next number is `lastActionNo + 1`. A resumed host fires `onActionHistory` once on construction.
+- A guest that is ahead of the host gets `reset` (16.4). The host's list wins.
+
+### 16.7 Limits and parts
+- The host splits a list into parts of at most 32 KiB of JSON. The guest rejects a batch that would pass 2,000 entries or 512 KB.
+- A stored action above 16 KiB is not stored. It still takes a number, and `complete` becomes false.
+- Past the limit, the host keeps numbering and echoing. A guest that returns gets one `history` answer, and `last` moves its `lastNo` on (16.4). It does not loop.
+
+### 16.8 Old peers
+- Old guest, new generic host: the host stores the old guest's entries, with `aid` null and no dedupe. The old guest gets echoes with `n`, which it ignores.
+- New guest, old host: no `features` on the invite, so no outbox, no `history-request` and no `aid`. The guest fires `onPeerAction` as today. Its `complete` is false (Q4).
+- Once an old guest holds a seat, `complete` is false for good, on every device (Q4).
+
+### 16.9 Nothing runs until asked (R23.1)
+- Module import creates no timers and no signalling. Creating a host or a guest is the only start. A test with fake timers and a counting adapter checks this.
+
+### 16.10 Fixes in `session-core.ts` (R23.11)
+- Replace the two garbled dashes with plain ASCII. Correct the stale "v1 cards" comment.

@@ -165,6 +165,81 @@ Files: `CHANGELOG.md`, `index.ts` (check only).
 Requirements: R10.2, R10.3, R10.4.
 Tests: none new. A last check that `P2pRules`, `SeatTable`, `P2P_DEFAULTS` and the internal factories (`createHostWithRules`, `joinWithRules`) are not in the export list of `dist/p2p.d.ts` or `src/p2p/index.ts` (R22.4). Check the `export { … }` list, not a text search of the file: unexported declarations appear in `dist/p2p.d.ts` because `asTestSession` is public.
 
+## Task 12. Cleanup and "nothing runs until asked"
+Files: `session-core.ts`, `session.ts`, `index.ts` (check only), `test/p2p/generic.test.ts` (new).
+- Fix the two garbled comments and the stale "v1 cards" note (R23.11).
+- `game` becomes optional in `CreateP2pHostOptions`. Unset gives the generic plug-in. No behaviour change for `"chess"` or `"cards"` (R23.2).
+- Failing-first tests: importing the module creates no timer and no signalling call (fake timers, counting adapter). `createP2pHost` without `game` gives `invite.game === "cards"` and works. All existing tests pass unchanged.
+Requirements: R23.1, R23.2, R23.10, R23.11.
+
+## Task 13. Action log module
+Files: `action-log.ts` (new, not exported), `test/p2p/action-log.test.ts` (new).
+- Failing-first unit tests: numbering continues past a refused entry; `complete` stays false once set; `since`, `all` (copy) and `parts` (each batch at most 32 KiB of JSON).
+- `validate` refuses: a non-integer `n`, `n` out of order, a duplicate `n`, `n` above `lastNo`, a seat outside 1 to `maxSeat`, an `aid` that is not 16 hex characters or null, more than 2,000 entries, more than 512 KB, an empty or overlong `fromPeerId`, a non-JSON action, and one action above 16 KiB.
+Requirements: R23.3 (log), R23.6 (validation), R23.8.
+
+## Task 14. Host numbering, echo, transient and in-flight dedupe
+Files: `session-core.ts`, `types.ts` (`sendAction` options), `test/p2p/generic.test.ts`.
+- Failing-first tests, generic duel and 4-seat group: every echo carries `n` and `aid`, and every device applies the same order. A `transient` action is relayed but absent from `getActions()`. A repeated `aid` from the same seat is not applied again, and the guest that sent it gets the original echo back (same `n`, same `aid`) and nobody else does. The same `aid` from another seat is applied. An old guest (legacy harness, no `aid`) plays, and its entries are stored with `aid` null.
+- Public change: `sendAction(action, { transient? })`.
+Requirements: R23.3 (host), R23.5 (host), R23.7, R23.9 (host).
+
+## Task 15. Guest: gaps, short drop, outbox, and actions during a drop
+Files: `session-core.ts`, `messages.ts` (`hello` fields, `history-request` and `history` parsers), `types.ts` (`P2pMessageType` values), `test/p2p/generic.test.ts`.
+- Conflict check first: no existing test expects `sendAction` to throw while `reconnecting` (checked). If a test is found that does, stop and say which one. Do not change the test.
+- Failing-first tests:
+  - A gap in `n` sends one `history-request` and fills in. A duplicate `n` is ignored.
+  - A short drop delivers the missed entries through `onPeerAction` in order, with no duplicates.
+  - A 4-seat group: one guest drops, the others act, it returns, and every device has the same list in the same order.
+  - Both sides act during a drop: after the return, both lists match.
+  - An action applied by the host just before a link drop, whose echo never arrives: applied once, the outbox is empty after the return.
+  - A guest action during `reconnecting`: `sendAction` does not throw, the action is sent after the return, and it is applied once.
+  - A transient action during `reconnecting` is dropped silently.
+  - An old host: no numbers, no history, `complete` false, and play works. `sendAction` still throws `not-connected` while reconnecting.
+  - A full outbox (100 entries) throws `protocol`.
+Requirements: R23.3 (guest), R23.4, R23.5 (guest), R23.9 (guest), R23.12.
+
+## Task 16. Reload, host restart and saved history
+Files: `session-core.ts`, `messages.ts` (`parseHostState` optional fields, `history` reset), `test/p2p/generic-restart.test.ts` (new).
+- Failing-first tests:
+  - A reloaded guest gets the whole list through `onActionHistory`, and no `onPeerAction` for it. On a first join with an empty list, `onActionHistory` does not fire.
+  - A resumed host restores the list and `lastActionNo`, and its next number is `lastActionNo + 1`. It fires `onActionHistory` once.
+  - Guest reload and host restart together restore the full list.
+  - A host restart between an applied action and the guest's resend: applied once (the saved `aid` and seat stop the second apply).
+  - A host resumes from a save one action older than the guest's list: the host sends `reset: true`, both end with the same list, the guest's unechoed action is resent, and the next action arrives.
+  - A state saved by the current version (no new fields) loads with `actionsComplete` false.
+  - A forged, oversized or out-of-order saved list is refused with `protocol`.
+  - `getActions()` returns a copy on both sides, without `seat` and `aid`.
+Requirements: R23.6, R23.8 (storage part), R23.13.
+
+## Task 17. Limits and large history
+Files: `session-core.ts`, `action-log.ts`, `test/p2p/generic.test.ts`.
+- Failing-first tests:
+  - Past 2,000 entries, or 512 KB, play continues, numbering continues, and `complete` is false.
+  - A guest that drops and returns after the 2,000 limit sends one `history-request`, gets one answer, and play continues with no loop.
+  - A history over 64 KiB (for example 600 entries of about 200 bytes) arrives whole, in parts, with `onActionHistory` fired once.
+  - A history batch over the limits from a peer is refused with `protocol`.
+  - An action over 16 KiB is not stored, and takes a number.
+Requirements: R23.8, R23.14.
+
+## Task 18. Old peers in generic sessions
+Files: `test/p2p/generic.test.ts` or `legacy.test.ts`, `session-core.ts` only if a test fails.
+- Failing-first tests: a new guest on an old host plays, reports `complete: false`, and sends no `history-request`. A new host with an old guest plays, and the old guest's heartbeat (no `transient`) is stored. Once an old guest holds a seat, `complete` is false for good. The existing legacy tests pass unchanged.
+Requirements: R23.9.
+
+## Task 19. Chess unchanged, changelog and exported-changes list
+Files: `CHANGELOG.md`.
+- Prove chess is unchanged: `git diff` on every existing chess and card test file is empty, and the full suite passes.
+- Extend the `Unreleased` section with the generic work. Add to the exported-changes list: `game` optional, `sendAction` options, `exportHostState` optional fields, `P2pInvite.features?`, `onActionHistory`, `getActions`, the type `P2pAction`, and the new `P2pMessageType` values. `ActionLog` stays internal (R22.4).
+- Run `npm test`, `npx tsc --noEmit` and `npm run build`. Report the counts.
+Requirements: R23.10, R22.4.
+
+## Task 22. Final check for the generic work
+- Run `npm test`, `npx tsc --noEmit` and `npm run build`. Report the counts.
+- Check `dist/p2p.d.ts` and `src/p2p/index.ts` again for R22.4 (`P2pRules`, `SeatTable`, `P2P_DEFAULTS`, `ActionLog`, internal factories absent). Check the new exports listed in Task 19.
+- The online chess detection and `expectGame` are not in this repo (review, Q1 to Q3). Tasks 20 and 21 are removed. The numbering stays, so Task 22 is still the last task.
+Requirements: R22.4, R23.10.
+
 ## Coverage: every test in design section 12 belongs to a task
 
 | Section 12 row | Task |
@@ -213,3 +288,5 @@ Tests: none new. A last check that `P2pRules`, `SeatTable`, `P2P_DEFAULTS` and t
 | RV-F1 | 4, 8b, 9 |
 | RV-F2, RV-F4 | 4 |
 | RV-F3 | 6a |
+| R23 generic sessions | 12 (R23.1, R23.2), 13 (log), 14 (host), 15 (guest), 16 (restart), 17 (limits), 18 (old peers), 19 (chess unchanged) |
+| R23 review fixes | 15 (outbox, drops), 16 (restart, reset), 17 (limit loop), 14 (resend of an applied action) |
