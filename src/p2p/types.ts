@@ -70,7 +70,7 @@ export interface P2pChessSyncState {
  * `CreateP2pHostOptions.resume`).
  *
  * SECURITY: this holds the invite ticket and rejoin tokens. Store it like a
- * credential. For cards, `resume` restores seats only, not game actions. Old
+ * credential. For generic games, `resume` restores the seats and the action list. Old
  * card guests have no rejoin token and are not saved.
  */
 export interface P2pHostState {
@@ -83,6 +83,16 @@ export interface P2pHostState {
   maxPlayers: number;
   gameStarted: boolean;
   invite: P2pInvite | null;
+  /**
+   * Generic sessions: the numbered action list, with each entry's seat and action
+   * ID (so a resumed host still ignores a resend). Absent in states saved before
+   * this existed.
+   */
+  actions?: { n: number; fromPeerId: string; seat: number; aid: string | null; action: unknown }[];
+  /** Generic sessions: false once any action was not stored. */
+  actionsComplete?: boolean;
+  /** Generic sessions: the last action number given. */
+  lastActionNo?: number;
   /** SAN moves, in order. */
   moves: string[];
   seats: {
@@ -97,6 +107,12 @@ export interface P2pHostState {
 export type P2pAction = { n: number; fromPeerId: string; action: unknown };
 
 export interface P2pSessionEvents {
+  /**
+   * Generic sessions: the whole action list, after a reload (a guest) or a resume
+   * (a host), or when the host replaces the guest's list. Not fired for an empty
+   * list. `complete` is false if any action was not stored.
+   */
+  onActionHistory?(info: { actions: P2pAction[]; complete: boolean }): void;
   onStatus?(status: P2pStatus): void;
   /**
    * SAN move already validated by the host. Not fired for a player's own

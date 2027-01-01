@@ -522,6 +522,8 @@ export class ActionLog {
 - Short drop: the `hello` payload after a reconnect gets `{ displayName, history: true, lastN }`. The host sends the entries after `lastN` as `history` parts after the welcome. Parts from other players fire `onPeerAction` in order, skipping numbers at or below `lastNo`. This guest's own entries in a history part are appended to `log` and not reported.
 - Reload or first join: `hello` has `history: true` and no `lastN`. The host sends the whole list. The guest collects the parts and, once the last part arrives, fires `onActionHistory({ actions, complete })`. It does not fire `onPeerAction` for history. On a first join with an empty list, it fires nothing (review fix 6).
 - Mode: a history answer is `missed` when this guest asked for it with a gap request or with a `hello` that carried `lastN`. Otherwise it is `full` (reload or first join). A guest sends `lastN` only when it was seated earlier in this process, so a reloaded guest sends none. A `missed` answer fires `onPeerAction` for other players' entries. A `full` answer fires `onActionHistory` once, and only when the list is not empty.
+- Send limit (task 15b): `ACTION_LOG_LIMITS.sendBytes` (32 KiB) is the one limit on an action's JSON, from `sendAction` to the host, the echo and every resend. `sendAction` copies the action (JSON round trip) and checks it before anything else. It throws `illegal-action` when the JSON fails, and `oversized-message` above the limit. The host checks the same limit on actions from guests, before it applies them.
+- Resend of an unstored action (task 15b): the host replies with `{ n, aid }` and no action, so the guest clears its outbox entry (the entry is a repeat, so the action is not needed).
 - Outbox push before send: an action is pushed to the outbox before it is sent. Over a synchronous transport the echo can come back inside `send()`, and it must find the entry. If the send throws, the entry is removed and the error is rethrown, so the app does not retry into a duplicate.
 - Flush: after a reconnect welcome, the guest resends the whole outbox in order, with the same `aid` and payload.
 - Last part: the host's `last` field sets `lastNo`, even if some numbers were never stored (review fix 4). `historyOpen` is cleared. `complete` is false if the host's batch says so.
@@ -551,6 +553,8 @@ export class ActionLog {
 ### 16.7 Limits and parts
 - The host splits a list into parts of at most 32 KiB of JSON. The guest rejects a batch that would pass 2,000 entries or 512 KB.
 - A stored action above 16 KiB is not stored. It still takes a number, and `complete` becomes false.
+- Echo of an entry the host did not store: the echo carries `stored: false`. A guest reports the action, moves its last number on, marks its list incomplete and does not keep the entry. An old guest ignores the field.
+- A history answer is limited across its parts: at most 2,000 entries and 512 KB of action JSON. The guest counts both, because one message over 64 KiB never arrives.
 - Past the limit, the host keeps numbering and echoing. A guest that returns gets one `history` answer, and `last` moves its `lastNo` on (16.4). It does not loop.
 
 ### 16.8 Old peers

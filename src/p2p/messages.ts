@@ -504,6 +504,18 @@ export function parseHostState(state: unknown): P2pHostState | null {
   if (!Array.isArray(state.seats) || state.seats.length > state.maxPlayers - 1) {
     return null;
   }
+  // The action list is checked by the session when it resumes (it needs the seat
+  // count and the store limits). Here only the shapes are checked.
+  if (state.actions !== undefined && !Array.isArray(state.actions)) return null;
+  if (state.actionsComplete !== undefined && typeof state.actionsComplete !== "boolean") {
+    return null;
+  }
+  if (
+    state.lastActionNo !== undefined &&
+    !(Number.isSafeInteger(state.lastActionNo) && (state.lastActionNo as number) >= 0)
+  ) {
+    return null;
+  }
   const seats: P2pHostState["seats"] = [];
   const seenSeats = new Set<number>();
   const seenPeers = new Set<string>();
@@ -538,5 +550,14 @@ export function parseHostState(state: unknown): P2pHostState | null {
     invite,
     moves,
     seats,
+    ...(state.actions !== undefined
+      ? { actions: state.actions as P2pHostState["actions"] }
+      : {}),
+    ...(state.actionsComplete !== undefined
+      ? { actionsComplete: state.actionsComplete as boolean }
+      : {}),
+    ...(state.lastActionNo !== undefined
+      ? { lastActionNo: state.lastActionNo as number }
+      : {}),
   };
 }

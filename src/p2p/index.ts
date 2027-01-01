@@ -45,6 +45,7 @@ export type {
   P2pGameKind,
   P2pPlayer,
   P2pInvite,
+  P2pAction,
   P2pChessSyncState,
   P2pHostState,
   P2pMoveSquares,

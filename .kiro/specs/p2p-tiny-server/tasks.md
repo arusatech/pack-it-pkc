@@ -207,6 +207,18 @@ Files: `session-core.ts`, `messages.ts` (`hello` fields, `history-request` and `
   - A full outbox (100 entries) throws `protocol`.
 Requirements: R23.3 (guest), R23.4, R23.5 (guest), R23.9 (guest), R23.12.
 
+## Task 15b. Review fixes for task 15
+Files: `session-core.ts`, `action-log.ts` (`sendBytes`, `copyAction`), `test/p2p/generic.test.ts`.
+- Tests first:
+  - A circular action throws `illegal-action` on host and guest, and nothing is numbered, queued or sent. The same during a drop.
+  - An action of 70,000 characters, and one of 65,400 characters, throw `oversized-message`. Nothing is queued, and the next action still reaches the host after the return.
+  - An action of the largest allowed size (32 KiB of JSON) is echoed intact to the other guests.
+  - The action is copied at the call: changing the object afterwards changes nothing sent, on host and guest.
+  - A 20,000-character action, whose echo is lost, then a reconnect: the outbox is empty afterwards. The host replies with `{ n, aid }` because the action was not stored.
+- Code: `copyAction` checks before anything else, and `resendOriginal` replies `{ n, aid }` when the entry was not stored. The host checks the send limit on guest actions.
+- Transient actions do not set `gameStarted`, on host or guest. Test: 4 seats, a transient action from the host and from a guest after the first join, then two more guests join (both connected), and a fifth player gets `session-full`. A normal action still starts the game, so a later join gets `game-started`.
+Requirements: R23.8, R23.16, R23.17.
+
 ## Task 16. Reload, host restart and saved history
 Files: `session-core.ts`, `messages.ts` (`parseHostState` optional fields, `history` reset), `test/p2p/generic-restart.test.ts` (new).
 - Failing-first tests:
@@ -218,6 +230,7 @@ Files: `session-core.ts`, `messages.ts` (`parseHostState` optional fields, `hist
   - A state saved by the current version (no new fields) loads with `actionsComplete` false.
   - A forged, oversized or out-of-order saved list is refused with `protocol`.
   - `getActions()` returns a copy on both sides, without `seat` and `aid`.
+- Decided while implementing: `onActionHistory` is never fired for an empty list, on resume or on reload. A replaced list (reset) is always announced, even when empty. Saved lists are checked in `checkResume` (the session knows the seat count and limits). `parseHostState` checks only the shapes of the new fields.
 Requirements: R23.6, R23.8 (storage part), R23.13.
 
 ## Task 17. Limits and large history
@@ -228,6 +241,8 @@ Files: `session-core.ts`, `action-log.ts`, `test/p2p/generic.test.ts`.
   - A history over 64 KiB (for example 600 entries of about 200 bytes) arrives whole, in parts, with `onActionHistory` fired once.
   - A history batch over the limits from a peer is refused with `protocol`.
   - An action over 16 KiB is not stored, and takes a number.
+  - Echo of an entry the host did not store: the echo carries `stored: false`. The guest reports it, moves its last number on, marks its list incomplete, and does not keep it. Without this, a guest would keep more entries than the host.
+  - The guest keeps no more than the host stores (2,000 entries, 512 KB): checked against `getActions()` on both sides.
 Requirements: R23.8, R23.14.
 
 ## Task 18. Old peers in generic sessions

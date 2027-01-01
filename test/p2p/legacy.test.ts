@@ -13,6 +13,7 @@ import {
 import { createCardsRules } from "../../src/p2p/rules-cards.js";
 import { createHostWithRules, joinWithRules } from "../../src/p2p/session.js";
 import { RawGuest, RawHost, ids, makeGuest, makeHost, makeInvite, settle } from "./helpers.js";
+import { decodeEnvelope } from "../../src/p2p/messages.js";
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -344,5 +345,63 @@ describe("RV-E1: saved state leaves old guests out, and resume accepts it", () =
     expect(host2.status).toBe("reconnecting");
     expect(ids(host2)).toEqual(["host-1", "new"]);
     host2.close();
+  });
+});
+
+// --- Task 18: generic sessions with old peers -----------------------------------------
+
+describe("task 18: a new guest on an old host", () => {
+  it("plays, sends no IDs and no history request, and its list is incomplete", async () => {
+    const hub = new MemorySignallingHub();
+    // An old host: its invite has no features, and its echoes carry no numbers.
+    const inv = makeInvite({ game: "cards", mode: "group", maxPlayers: 4, packId: "Games/Cards.pkc" });
+    const raw = new RawHost(hub, inv, "t18a");
+    const got: unknown[] = [];
+    const guest = makeGuest(hub, "t18a", inv, "g1", { onPeerAction: (a) => got.push(a) });
+    await settle(10);
+    raw.reply("join-ok", { hostPeerId: "host-1" });
+    raw.connect();
+    await settle(300);
+    raw.welcome();
+    await settle(50);
+    raw.messages.length = 0;
+
+    raw.send("action", { action: { o: 1 } }); // an old echo: no number
+    await settle(10);
+    expect(got).toEqual([{ o: 1 }]);
+
+    guest.sendAction({ x: 1 });
+    await settle(10);
+    const sent = raw.messages.map((m) => decodeEnvelope(m));
+    expect(sent.filter((e) => e.type === "action").map((e) => e.payload)).toEqual([
+      { action: { x: 1 } },
+    ]);
+    expect(sent.some((e) => e.type === "history-request")).toBe(false);
+    expect((asTestSession(guest) as unknown as { histComplete: boolean }).histComplete).toBe(false);
+    guest.close();
+  });
+});
+
+describe("task 18: an old guest on a new generic host", () => {
+  it("plays, its heartbeat is stored with no ID, and the list stays incomplete for good", async () => {
+    const hub = new MemorySignallingHub();
+    const host = cardsHost(hub, "t18b");
+    const invite = host.createInvite();
+    // The old guest: the same stripped harness as above, with no features either.
+    const { guest: old } = v1Guest(hub, "t18b", { ...invite, features: undefined }, "old");
+    await settle(1_000);
+    expect(old.status).toBe("connected");
+
+    old.sendAction({ beat: 1 }); // an old guest cannot mark it transient
+    await settle(50);
+    expect(host.getActions()).toEqual([{ n: 1, fromPeerId: "old", action: { beat: 1 } }]);
+    expect(host.exportHostState()!.actions!.map((a) => a.aid)).toEqual([null]);
+    expect(host.exportHostState()!.actionsComplete).toBe(false);
+
+    old.close(); // its seat is freed at once
+    await settle(100);
+    expect(ids(host)).toEqual(["host-1"]);
+    expect(host.exportHostState()!.actionsComplete).toBe(false); // still incomplete
+    host.close();
   });
 });

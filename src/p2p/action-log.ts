@@ -6,6 +6,7 @@
  * Numbers never restart, so a later echo never reuses one. Once anything is not
  * stored, `complete` stays false for good.
  */
+import { P2pError } from "./errors.js";
 import { utf8ByteLength } from "./messages.js";
 import type { P2pAction } from "./types.js";
 
@@ -18,6 +19,8 @@ export const ACTION_LOG_LIMITS = {
   maxEntries: 2000,
   maxBytes: 512 * 1024,
   maxActionBytes: 16 * 1024,
+  /** One limit on an action's JSON, from sendAction to the host, the echo and resends (task 15b). */
+  sendBytes: 32 * 1024,
   partBytes: 32 * 1024,
   maxOutbox: 100,
   aidWindow: 256,
@@ -36,6 +39,24 @@ type Rec = {
   json: string;
   bytes: number;
 };
+
+/**
+ * Copy an action at the call, and check it: JSON-safe, and within `sendBytes`.
+ * Throws `illegal-action` or `oversized-message`. The copy is what gets sent.
+ */
+export function copyAction(action: unknown): unknown {
+  let json: string | undefined;
+  try {
+    json = JSON.stringify(action);
+  } catch {
+    throw new P2pError("illegal-action", "The action is not JSON-safe");
+  }
+  if (json === undefined) throw new P2pError("illegal-action", "Empty action");
+  if (utf8ByteLength(json) > ACTION_LOG_LIMITS.sendBytes) {
+    throw new P2pError("oversized-message", "The action is too large");
+  }
+  return JSON.parse(json);
+}
 
 /** JSON text of a value, or null when the value is not JSON-safe. */
 function safeJson(value: unknown): string | null {
@@ -78,6 +99,24 @@ export class ActionLog {
     return { n, stored: true };
   }
 
+  /** Restore a saved list into an empty log (a resumed host). The entries must be validated already. */
+  restore(entries: StoredAction[], lastNo: number, complete: boolean): void {
+    this.entries = entries.map((e) => {
+      const json = safeJson(e.action) ?? "null";
+      return {
+        n: e.n,
+        fromPeerId: e.fromPeerId,
+        seat: e.seat,
+        aid: e.aid,
+        json,
+        bytes: utf8ByteLength(json),
+      };
+    });
+    this.totalBytes = this.entries.reduce((sum, e) => sum + e.bytes, 0);
+    this.last = lastNo;
+    this.full = !complete;
+  }
+
   /** Stored entries with a number above `n`. Copies. */
   since(n: number): StoredAction[] {
     return this.entries.filter((e) => e.n > n).map((e) => this.toStored(e));
@@ -86,6 +125,11 @@ export class ActionLog {
   /** Every stored entry. Copies. */
   all(): StoredAction[] {
     return this.entries.map((e) => this.toStored(e));
+  }
+
+  /** The list can no longer be complete (for example, an old guest joined). Sticky. */
+  markIncomplete(): void {
+    this.full = true;
   }
 
   /** False once any entry was not stored. Sticky. */
