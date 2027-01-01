@@ -1609,7 +1609,10 @@ export class P2pSessionImpl implements P2pSession {
       return;
     }
     if (this.mode === "group" && this.gameStarted) {
-      reject("game-started");
+      // A full table (a held seat counts as taken) is session-full. An empty seat
+      // is still there, but the match has started, so the join is game-started.
+      const hasOpenSeat = this.seatTable.all().some((s) => s.state === "open");
+      reject(hasOpenSeat ? "game-started" : "session-full");
       return;
     }
     // Before any seat decision, so a refused old guest never takes a seat or

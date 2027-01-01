@@ -336,3 +336,56 @@ describe("task 23: match start (R23.18)", () => {
     host.close();
   });
 });
+
+describe("a latecomer after the start: session-full or game-started", () => {
+  it("4 seats, all taken, then startMatch: a latecomer gets session-full", async () => {
+    const hub = new MemorySignallingHub();
+    const { host, invite } = genericHost(hub, "t24a", 4);
+    makeGuest(hub, "t24a", invite, "g1");
+    makeGuest(hub, "t24a", invite, "g2");
+    makeGuest(hub, "t24a", invite, "g3");
+    await settle(1_000);
+    expect(host.players).toHaveLength(4);
+    host.startMatch();
+
+    const errors: string[] = [];
+    makeGuest(hub, "t24a", invite, "g4", { onError: (e) => errors.push((e as P2pError).kind) });
+    await settle(1_000);
+    expect(errors).toEqual(["session-full"]);
+    expect(host.players).toHaveLength(4);
+    host.close();
+  });
+
+  it("4 seats, all taken, one seated player dropped and its seat held: a latecomer gets session-full", async () => {
+    const hub = new MemorySignallingHub();
+    const { host, invite } = genericHost(hub, "t24b", 4);
+    makeGuest(hub, "t24b", invite, "g1");
+    const g2 = makeGuest(hub, "t24b", invite, "g2");
+    makeGuest(hub, "t24b", invite, "g3");
+    await settle(1_000);
+    vanish(g2); // g2 drops for good: its seat is held
+    await settle(100);
+    host.startMatch();
+
+    const errors: string[] = [];
+    makeGuest(hub, "t24b", invite, "g4", { onError: (e) => errors.push((e as P2pError).kind) });
+    await settle(1_000);
+    expect(errors).toEqual(["session-full"]);
+    host.close();
+  });
+
+  it("4 seats, 2 taken, then startMatch: a latecomer gets game-started", async () => {
+    const hub = new MemorySignallingHub();
+    const { host, invite } = genericHost(hub, "t24c", 4);
+    makeGuest(hub, "t24c", invite, "g1");
+    makeGuest(hub, "t24c", invite, "g2");
+    await settle(1_000);
+    host.startMatch();
+
+    const errors: string[] = [];
+    makeGuest(hub, "t24c", invite, "g3", { onError: (e) => errors.push((e as P2pError).kind) });
+    await settle(1_000);
+    expect(errors).toEqual(["game-started"]);
+    host.close();
+  });
+});
