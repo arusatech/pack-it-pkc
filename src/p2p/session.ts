@@ -10,7 +10,7 @@ import type {
   P2pSession,
 } from "./types.js";
 
-function rulesFor(game: P2pGameKind): P2pRules {
+function rulesFor(game: P2pGameKind | undefined): P2pRules {
   return game === "chess" ? createChessRules() : createCardsRules();
 }
 

@@ -123,7 +123,12 @@ export interface P2pSessionEvents {
 
 export interface CreateP2pHostOptions {
   packId: string;
-  game: P2pGameKind;
+  /**
+   * "chess" adds move checking on top of the relay. Unset, or "cards", gives a
+   * generic session. "cards" means any game without built-in rules. The wire and
+   * invite value stays "cards".
+   */
+  game?: P2pGameKind;
   /** 2 = duel, up to 6 = group. */
   maxPlayers: number;
   displayName: string;

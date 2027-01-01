@@ -95,7 +95,7 @@ function rejectError(reason: unknown): P2pError {
 }
 
 function hashTicketSeed(s: string): string {
-  // Lightweight fingerprint â€” not a security boundary; host app can replace.
+  // Lightweight fingerprint, not a security boundary; the host app can replace it.
   let h = 2166136261;
   for (let i = 0; i < s.length; i++) {
     h ^= s.charCodeAt(i);
@@ -263,7 +263,8 @@ export class P2pSessionImpl implements P2pSession {
     if (role === "host") {
       const h = opts as CreateP2pHostOptions;
       this.packId = h.packId;
-      this.game = h.game;
+      // Unset means a generic session, which the wire calls "cards".
+      this.game = h.game ?? "cards";
       this.maxPlayers = Math.min(
         Math.max(2, h.maxPlayers | 0),
         this.limits.maxGroupPlayers,
@@ -2025,7 +2026,7 @@ export class P2pSessionImpl implements P2pSession {
   }
 
   private hostApplyAndRelayAction(fromPeerId: string, action: unknown): void {
-    // v1 cards: no rules engine yet â€” host accepts and relays in order.
+    // Generic games have no rules engine: the host accepts and relays in order.
     // Refuse empty joins after start is handled at join; actions mark started.
     if (action === undefined) {
       throw new P2pError("illegal-action", "Empty action");
